@@ -323,7 +323,50 @@ function writeBrief(data) {
   return { index: I.join('\n').length, total: Object.values(sizes).reduce((a, b) => a + b, 0) + I.join('\n').length };
 }
 
+// Start Claude Code for a review with a leaner setup: a one-hour prompt cache, tools a review never uses switched off,
+// and the analyst helper (agents/analyst.md) available for step 3 of SKILL.md. Run by the reviewer in a terminal, not by Claude.
+function launchCmd(args) {
+  const dry = args.includes('--print');
+  const pass = args.filter((x) => x !== '--print');
+  const agentFile = path.join(path.dirname(fileURLToPath(import.meta.url)), 'agents', 'analyst.md');
+  const agents = fs.existsSync(agentFile) ? JSON.stringify({ 'rcc-analyst': {
+    description: 'Traces callers and usages for a batch of changed files in a code review and writes them to a part file. Use for step 3 of the review-code-in-context skill; give it the session folder, the files, and a part number.',
+    prompt: fs.readFileSync(agentFile, 'utf8'), tools: ['Read', 'Bash'], model: process.env.RCC_ANALYST_MODEL || 'sonnet' } }) : null;
+  const off = (process.env.RCC_DISALLOW || 'NotebookEdit,CronCreate,CronDelete,CronList,EnterWorktree,ExitWorktree,DesignSync,PushNotification').split(',').filter(Boolean);
+  const argv = ['--disallowedTools', ...off].concat(agents ? ['--agents', agents] : [], ['--', pass.length ? '/review-code-in-context ' + pass.join(' ') : '/review-code-in-context']);
+  const env = { ...process.env, CLAUDE_CODE_PROMPT_CACHE_TTL: process.env.CLAUDE_CODE_PROMPT_CACHE_TTL || '1h' };
+  if (dry) return console.log(['CLAUDE_CODE_PROMPT_CACHE_TTL=' + env.CLAUDE_CODE_PROMPT_CACHE_TTL, 'claude'].concat(argv.map((a) => (/^[\w.,/:=@-]+$/.test(a) ? a : JSON.stringify(a.length > 60 ? a.slice(0, 57) + '...' : a)))).join(' '));
+  const r = spawn('claude', argv, { stdio: 'inherit', env });
+  r.on('error', (e) => die('could not start claude: ' + e.message));
+  r.on('exit', (c) => process.exit(c || 0));
+}
+
+// Part files: a helper (the analyst sub-agent) writes {entities, files} fragments to <session>/parts/*.json
+// so the main conversation never has to read or re-type them. Fold them into annotations.json, then archive them.
+function absorbParts() {
+  const dir = P('parts');
+  const names = fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => n.endsWith('.json')).sort() : [];
+  if (!names.length) return [];
+  const an = readJSON(P('annotations.json'), {});
+  an.entities = an.entities || {}; an.files = an.files || {};
+  const notes = [];
+  fs.mkdirSync(path.join(dir, 'done'), { recursive: true });
+  for (const n of names) {
+    const part = attempt(() => JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')), null);
+    if (!part || typeof part !== 'object') { notes.push('parts/' + n + ' is not valid JSON; left in place'); continue; }
+    Object.entries(part.entities || {}).forEach(([id, e]) => { if (id in an.entities) notes.push('entity id "' + id + '" in parts/' + n + ' replaced an earlier one; ids must be unique across parts'); an.entities[id] = e; });
+    Object.entries(part.files || {}).forEach(([p, f]) => { if (p in an.files) notes.push('file ' + p + ' in parts/' + n + ' replaced an earlier analysis of it'); an.files[p] = f; });
+    ['pr', 'systems', 'story', 'glossary'].forEach((k) => { if (part[k] && !an[k]) an[k] = part[k]; });
+    fs.renameSync(path.join(dir, n), path.join(dir, 'done', n));
+  }
+  if (!an.version) an.version = ANNOTATION_VERSION;
+  fs.writeFileSync(P('annotations.json'), JSON.stringify(an, null, 2));
+  return ['merged ' + names.length + ' part file(s) from ' + dir + ' into annotations.json'].concat(notes);
+}
+
 async function build() {
+  const absorbed = absorbParts();
+  absorbed.forEach((l) => console.log(l));
   const { data, warn } = merge();
   touchMeta({ analysed: true, files: data.files.length });
   const bf = writeBrief(data);
@@ -710,7 +753,8 @@ function configCmd(sub, key, value) {
 const [cmd, ...rest] = ARGV;
 if (['build', 'start', 'serve', 'wait', 'reply', 'status', 'stop', 'comments', 'jira', 'tickets', 'history'].includes(cmd)) currentSession();
 
-if (cmd === 'skeleton') skeleton(rest.filter((x) => x !== '--force-base')[0]);
+if (cmd === 'launch') launchCmd(rest);
+else if (cmd === 'skeleton') skeleton(rest.filter((x) => x !== '--force-base')[0]);
 else if (cmd === 'build') await build();
 else if (cmd === 'brief') { const d = readJSON(P('data.json'), null) || die('no data.json. Run: build'); const bf = writeBrief(d); console.log('Wrote ' + P('brief') + '/INDEX.md (~' + Math.round(bf.index / 4) + ' tokens) and one page per file.'); }
 else if (cmd === 'start') await start(!rest.includes('--no-open'));

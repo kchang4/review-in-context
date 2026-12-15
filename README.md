@@ -70,6 +70,18 @@ Update with `git pull` inside that folder. Remove it by deleting the folder. Sav
 5. Your browser opens on the first changed file. Leave the terminal open: Claude is listening there for your questions.
 6. Work through the files, ask questions, write comments, and submit from the **Review** tab.
 
+### Cheaper long reviews (optional)
+
+Start Claude with the launcher instead of plain `claude`, from the repository:
+
+```
+node ~/.claude/skills/review-code-in-context/rcc.mjs launch            # new review
+node ~/.claude/skills/review-code-in-context/rcc.mjs launch --resume   # pick one up
+node ~/.claude/skills/review-code-in-context/rcc.mjs launch --print    # show the command without running it
+```
+
+It starts Claude Code with a one-hour prompt cache (so a pause of more than five minutes does not make the next question re-read everything at full price), switches off tools a review never uses (override with `RCC_DISALLOW=Tool1,Tool2`), and makes a smaller helper, `rcc-analyst`, available. Claude hands batches of files to the helper for the caller and usage tracing, so that code stays out of the main conversation. The helper's model defaults to `sonnet` (change with `RCC_ANALYST_MODEL`). Without the launcher the review works the same, just with Claude doing all the tracing itself.
+
 ## The review page
 
 **Files.** The bar at the top shows which file you are on ("File 4 of 17"), with Previous and Next, and a tick box to mark a file reviewed. **Back to map** lists every file with its status, number of changes, flags and your comments. Lock files, generated files and binaries are listed but not shown.
@@ -221,13 +233,14 @@ Claude runs these for you; they are listed for debugging. Run them from the repo
 | Command | What it does |
 | --- | --- |
 | `skeleton [base]` | Starts a session and lists the changed files and changes. Uses the PR's own base when there is a PR (`--force-base` to override). |
-| `build` | Merges Claude's analysis with the diff and reports mistakes in it. If the page is open, it updates in place. |
+| `build` | Merges Claude's analysis (and any `parts/` written by the helper) with the diff and reports mistakes in it. If the page is open, it updates in place. |
 | `start` | Starts the local page and opens the browser. |
 | `wait [seconds]` / `reply <id>` | How Claude receives and answers your questions. |
 | `comments` | Fetches and prints what is on the PR. |
 | `jira <KEY>` / `tickets` | Fetches and prints the linked tickets. `tickets save <KEY>` stores one you read another way (JSON on stdin). |
 | `sessions` / `resume [id]` | Lists and reopens saved reviews. |
 | `history` | Prints the saved conversation, draft comments and reviewed files of the current session. |
+| `launch [--resume] [--print]` | Starts Claude Code with the leaner review setup described above. Run it yourself, in a terminal. |
 | `status` / `stop` | Shows or stops the local page. |
 
 Add `--session <id>` to any of them to target a specific review.
@@ -235,5 +248,6 @@ Add `--session <id>` to any of them to target a specific review.
 ## Files in this repository
 
 - `SKILL.md`: the instructions Claude follows.
+- `agents/analyst.md`: the instructions for the `rcc-analyst` helper.
 - `rcc.mjs`: the helper that reads the diff, serves the page and keeps sessions.
 - `viewer.html`: the review page.

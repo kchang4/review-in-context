@@ -84,6 +84,10 @@ For each shown file, and for each change in it (in the same order `skeleton` lis
 - **Flags**: things a diff view hides. A caller that was not updated to match a changed signature. A safety or permission check that exists and is not used. Something still pointing at deleted code. Behaviour that differs between old and new. Mark these `"attention": true` on the entity and `"level": "attention"` on the change, and say plainly what the problem is and where.
 - **Before and after**, in one or two plain sentences each, for every change and once more for the file as a whole.
 
+**Delegate the tracing when you can.** If an agent named `rcc-analyst` is available (the reviewer starts Claude with `rcc launch`), do not read and trace every file in this conversation: that fills your context with code that every later turn pays for. Split the shown files into batches of about 5 to 8, in story order, and start one `rcc-analyst` per batch with the session folder, its files and a part number (`1`, `2`, ...). Start independent batches in the same turn. Each writes `parts/partN.json` and replies in a few lines; `rcc build` folds the parts into `annotations.json`. You still write `flow`, `story`, `systems`, `glossary` and `pr` yourself, since those need the whole PR and the tickets, and you check every attention flag the analysts report against the code before keeping it. If no `rcc-analyst` is available, do the tracing yourself as described here.
+
+**Search in batches.** Put independent lookups in one command (several `git grep` calls joined with `;`) or in one turn, not one per turn: every extra turn re-reads the whole conversation.
+
 Rules:
 
 - Every snippet is copied from the real file, with its real starting line number. Never write code from memory.
@@ -223,6 +227,7 @@ If `resume` says the analysis was not finished, continue from step 3 using that 
     skeleton.json             the diff, as files, lines and changes
     annotations.json          your analysis
     data.json                 the two merged, as shown in the page
+    parts/                    fragments written by rcc-analyst, folded into annotations.json by `rcc build` (done/ holds the merged ones)
     brief/                    your analysis as short linked notes, written by `rcc build`: INDEX.md, story.md, glossary.md, files/NN-name.md
     state.json                files marked reviewed, draft comments, the conversation
     pr-comments.json          the last copy of what is on the PR
