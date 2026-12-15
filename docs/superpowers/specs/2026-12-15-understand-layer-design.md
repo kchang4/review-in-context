@@ -27,7 +27,7 @@ The method was tried by hand on a real open PR (akitabox/ace #1671, ticket ACE-2
 
 ## Anti-goals
 
-- **A report to read instead of a PR to read.** The map page must stay one screen of orientation, with detail behind a click. If the new material makes the page longer to read than the trial write-up's short version, it has failed.
+- **A report to read instead of a PR to read.** The map page must stay one screen of orientation, with detail behind a click. If the page breaks the one-screen rule (decision 3 below), it has failed.
 - **Unsourced claims.** Every epic step, every "not in this PR" line and every ticket-versus-code line says whether it came from a ticket, from code, or is inferred, and says "not found" or "not checked" plainly.
 - **Anything specific to one company, PR or technology in the skill.** Examples in `SKILL.md` and warnings stay neutral.
 - **Paying for it when it is not wanted.** Every new key is optional. A session without them looks exactly as it does today.
@@ -71,7 +71,8 @@ Chosen by the reviewer: **A, in two stages.** This document specifies stage 1 an
     "short": "…", "from": "…", "to": "…" },
   { "id": "carry", "system": "api", "label": "Carry it through each record type", "role": "repeated",
     "files": ["src/space/mapper.ts", "src/asset/mapper.ts"],
-    "group": { "read": "src/space/mapper.ts", "note": "Same change in each; read one.",
+    "group": { "read": ["src/space/mapper.ts"], "members": [ { "name": "asset", "files": ["src/asset/mapper.ts"] } ],
+               "note": "Same change in each; read one.",
                "differs": [ { "file": "src/observation/mapper.ts", "how": "Needs a cast: its view lacks the column." } ] } }
 ] },
 
@@ -103,8 +104,8 @@ Chosen by the reviewer: **A, in two stages.** This document specifies stage 1 an
 ### Script (`rcc.mjs`)
 
 - **Repeated and moved files, no AI.** `rcc skeleton` additionally prints suggested groups: files whose added and removed lines are the same once the words that differ between their paths are blanked out (for example `space`/`Space`/`spaces` against `asset`/`Asset`/`assets`), and files git reports as moved or renamed, with the percentage unchanged. Suggestions only: Claude confirms, names the group, picks which copy to read, and records any member that differs. The suggestions are saved in `skeleton.json` so the build can warn when a suggested group was ignored without a reason. The matching method is the builder's choice; it must be deterministic and must not group files that merely look alike in a few lines (a group needs most of each file's changed lines to match).
-- **Epic map, saved and reused.** New `rcc epic <KEY>`: with Jira environment variables set it fetches the epic and every ticket under it (key, type, summary, status, parent, links, updated time; descriptions and comments only for the ticket under review, its parent story, and tickets linked to it) and saves them in the existing shared tickets folder. Without them it prints the same `NO_JIRA_ENV` guidance as `rcc jira`, and `rcc epic save <KEY>` accepts the same information on stdin, as `rcc tickets save` does. `rcc epic <KEY>` then prints the list compactly for Claude to turn into steps. The finished steps are saved to `~/.review-code-in-context/epics/<KEY>/map.json` when `rcc build` runs, and a later review under the same epic is offered that map (with its age) by `rcc skeleton`/`rcc tickets` so Claude adjusts it instead of rebuilding it. Stage 1 refreshes only on request (`rcc epic <KEY> --refresh`) and at session start; statuses are refreshed by the script, labels are not touched.
-- **Build checks** (warnings, as now): a `core` step with no `why`; a `repeated` step with no `group.read` or whose `read` is not in its `files`; `example.covers` naming an unknown step; an `epic` with no step or more than one marked `here`; an unknown `role`, `source` or `result`; a suggested group that the story neither uses nor dismisses (`"dismissedGroups": [{"files": […], "why": "…"}]`); any `label` over 40 characters.
+- **Epic map, saved and reused.** New `rcc epic <KEY>`: with Jira environment variables set it fetches the epic and every ticket under it (key, type, summary, status, parent, links, updated time; descriptions and comments only for the ticket under review, its parent story, and tickets linked to it) and saves them in the existing shared tickets folder. Without them it prints the same `NO_JIRA_ENV` guidance as `rcc jira`, and `rcc epic save <KEY>` accepts the same information on stdin, as `rcc tickets save` does. `rcc epic <KEY>` then prints the list compactly for Claude to turn into steps. The finished steps are saved to `~/.review-code-in-context/epics/<KEY>/map.json` when `rcc build` runs, and a later review under the same epic is offered that map (with its age) by `rcc epic <KEY>` so Claude adjusts it instead of rebuilding it. Stage 1 refreshes only on request (`rcc epic <KEY> --refresh`) and at session start; statuses are refreshed by the script, labels are not touched.
+- **Build checks** (warnings, as now): a `core` step with no `why`; a `repeated` step with no `group.read` or with a `read` or member file that is not in its `files`; `example.covers` naming an unknown step; an `epic` with no step or more than one marked `here`; an unknown `role`, `source` or `result`; a suggested group that the story neither uses nor dismisses (`"dismissedGroups": [{"files": […], "why": "…"}]`); any `label` over 40 characters.
 - **Notes on disk.** `brief/INDEX.md` gains the point, the epic strip and the example in a few lines; `brief/story.md` gains the why and role per step; new `brief/ticket.md` holds "not in this PR" and "ticket says / code does".
 - `ANNOTATION_VERSION` becomes 4. Version 3 files build without new warnings about the new keys; the version warning says what version 4 adds and that it is optional.
 
@@ -142,10 +143,21 @@ Not in this PR (n)        Ticket says / code does (n differ)
 
 ### Acceptance
 
-- Rebuild a session for ace PR 1671 with the new keys and compare the map page with the trial write-up: the point, the five epic steps with sources, six core steps with a why each, one repeated group covering the six record types with the observation mapper called out, the example with its coverage, the not-in-this-PR list, and the ticket-versus-code differences must all be there, and the page must fit orientation on one screen at 1440×900 before anything is opened.
+- Rebuild a session for ace PR 1671 with the new keys and compare the map page with the trial write-up: the point, the five epic steps with sources, six core steps with a why each, one repeated group covering the six record types with the observation mapper called out, the example with its coverage, the not-in-this-PR list, and the ticket-versus-code differences must all be there, and the page must meet the one-screen rule (decision 3 below).
 - The earlier PR 1564 session (version 3, no new keys) renders exactly as before.
 - `rcc skeleton` on PR 1671 suggests the repeated group across the six record types without help, and does not suggest a false group.
 - Build warnings fire for each case listed above.
+
+## Decisions made by the designer (not by the reviewer; correct any that are wrong)
+
+1. **What a repeated group is.** Two levels. The script suggests *file groups*: files with the same change (on PR 1671 about four: the six mappers, the six repositories, the six record models, the six formula providers). Claude may combine parallel file groups into one *set group* when each member is the same set of files for a different thing (a record type, a region, a client). The story shows one entry for a set group. The `group` shape is therefore:
+   `"group": { "read": ["src/space/mapper.ts", "src/space/repository.ts"], "members": [ { "name": "asset", "files": ["src/asset/mapper.ts", "src/asset/repository.ts"] } ], "note": "…", "differs": [ { "file": "…", "how": "…" } ] }`
+   `read` is always a list (one file for a plain file group). The entry reads "Same change × 6: read the space set (4 files), skip 20". A member file's banner links to the matching file in `read` (matched by the script's file group; if there is none, to the first `read` file). "Mark reviewed together" marks every member file but not the `read` files and not any file listed in `differs`. A script suggestion counts as used when all its files appear in one group's `read` plus `members`.
+2. **Where the saved epic map is offered and refreshed.** Not in `rcc skeleton`, which stays offline and runs before the ticket key is known. `rcc epic <KEY>` is the only place: it fetches, then prints either "saved map from <date>, N steps" with the steps, or "no saved map". "At session start" means section 2b of `SKILL.md` tells Claude to run it. Without the Jira variables no status refresh happens; the strip shows its `asOf` time and Claude re-saves with `rcc epic save` if it read the tickets another way.
+3. **The one-screen rule.** At 1440×900, with nothing opened, the map page shows without scrolling: the point, the epic strip, the example line, every core step with its one-line why, one line each for repeated, plumbing and tests, and the two counts. To get there, non-core steps are collapsed by default into one line per role within their lane, and lanes may be compressed. "Longer than the trial's short version" is replaced by this rule.
+4. **A file's role.** Taken from the steps it is in; the strongest wins, in the order core, repeated, plumbing, tests. Only repeated-group members that are not in `read` and not in `differs` are dimmed. Nothing is ever hidden: dimmed files stay in the navigator and open normally.
+5. **The shared `map.json`.** Holds `key`, `title`, `asOf` and the steps without `here`; each step keeps its ticket key and that ticket's Jira `updated` time (`"updated"`, null when unknown; `rcc tickets save` accepts an optional `updated`). `here` is worked out per session from the session's linked ticket. Last build wins; the previous file is kept as `map.prev.json`.
+6. **Old sessions.** The moved-file banner, and anything else that needs new skeleton data, appears only when the session's `skeleton.json` has that data. A version 3 session is byte-for-byte the same page as before.
 
 ## Stage 2 (not in this build; must remain possible)
 
