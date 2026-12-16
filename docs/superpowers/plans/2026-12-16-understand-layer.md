@@ -135,7 +135,7 @@ Warnings to implement, each naming the step or key: `core step "<id>" has no why
 
 - [ ] **Step 2: Run `node --test test/build-v4.test.mjs`; expect failures.**
 - [ ] **Step 3: Implement in `merge()`; set `ANNOTATION_VERSION = 4`.** Version 3 files get one line: `annotations.json is version 3; version 4 adds the point, the bigger picture, roles, an example and two lists (all optional). See SKILL.md section 3.` and none of the old "re-read and fix" wording for that case. A suggestion counts as used when all its files are in one group's `read` + `members`, or it is listed in `dismissedGroups: [{ files, why }]`.
-- [ ] **Step 4: Run the tests; expect PASS. Rebuild the existing PR 1564 session copy under a temp `RCC_HOME` and diff `data.json` against the original: no differences except none.**
+- [ ] **Step 4: Run the tests; expect PASS. Rebuild the existing PR 1564 session copy under a temp `RCC_HOME` and diff `data.json` against the original: expect no differences.**
 - [ ] **Step 5: Commit** (`Annotation format 4: point, bigger picture, roles, example, lists`).
 
 ---
