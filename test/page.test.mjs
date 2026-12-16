@@ -140,3 +140,71 @@ test('one-screen rule: everything above the file table fits 1440x900', { skip },
   const bottom = await p.evalJs("Math.round(document.querySelector('.lists').getBoundingClientRect().bottom)");
   assert.ok(bottom <= 900, 'bottom of .lists is at ' + bottom + 'px');
 }));
+
+// ---- Task 7: file pages and navigator ----
+import { readJson } from './helpers.mjs';
+async function showFile(an, p, opts) {
+  fs.writeFileSync(path.join(sess, 'annotations.json'), JSON.stringify(an));
+  rcc(['build'], { cwd: repo.dir, home: repo.home });
+  const n = readJson(path.join(sess, 'data.json')).files.findIndex((f) => f.path === p) + 1;
+  assert.ok(n > 0, 'file in data: ' + p);
+  const page = await openPage(url + '#/file/' + n, opts);
+  try { await page.waitFor("document.querySelector('.filebar')"); } catch (e) { await page.close(); throw e; }
+  return { page, n };
+}
+async function withFile(an, p, fn) { const { page, n } = await showFile(an, p); try { await fn(page, n); } finally { await page.close(); } }
+const fileNo = (an, p) => { fs.writeFileSync(path.join(sess, 'annotations.json'), JSON.stringify(an)); rcc(['build'], { cwd: repo.dir, home: repo.home }); return readJson(path.join(sess, 'data.json')).files.findIndex((f) => f.path === p) + 1; };
+
+test('file strip shows the why and the example for its step', { skip }, () => withFile(v4(), 'src/util/a.js', async (p) => {
+  const t = await p.text('.filewhy');
+  assert.match(t, /It tests that a key exists, not that it is null\./);
+  assert.match(t, /blank with a reason/);
+}));
+
+test('a copy shows "Same change as <file>" linking to it', { skip }, () => withFile(v4(), 'src/asset/asset.mapper.js', async (p) => {
+  assert.match(await p.text('.filebanner'), /Same change as space\.mapper\.js/);
+  const href = await p.evalJs("document.querySelector('.filebanner a').getAttribute('href')");
+  assert.equal(href, '#/file/' + fileNo(v4(), 'src/space/space.mapper.js'));
+}));
+
+test('a differing member shows how it differs and is not dimmed', { skip }, () => withFile(v4(), 'src/observation/observation.mapper.js', async (p) => {
+  const t = await p.text('.filebanner');
+  assert.match(t, /Needs a cast: its view lacks the column\./);
+  assert.doesNotMatch(t, /Same change as/);
+}));
+
+test('a moved file shows "Moved from <old>, N% unchanged"', { skip }, () => withFile(v4(), 'src/new_place_name.js', async (p) => {
+  assert.match(await p.text('.filebanner'), /Moved from src\/old\/name\.js, \d+% unchanged/);
+}));
+
+test('core files are marked and copies are dimmed in the navigator and the list, and still open', { skip }, () => withPage(v4(), async (p) => {
+  assert.ok(await p.count('tbody .chip.core') >= 3);
+  assert.equal(await p.count('tbody tr.dim'), 4);
+  assert.equal(await p.count('tbody tr.dim a.file'), 4, 'dimmed files still link to their page');
+}).then(() => withFile(v4(), 'src/space/space.mapper.js', async (p) => {
+  assert.equal(await p.count('.filebar .chip.dim'), 2);
+  assert.ok(await p.count('.filebar .chip.core') >= 1);
+  assert.ok(await p.evalJs("document.querySelector('.filebar .chip.dim').getAttribute('href').indexOf('#/file/') === 0"));
+})));
+
+test('mark copies reviewed ticks members only', { skip }, () => withPage(v4(), async (p) => {
+  const states = await p.evalJs(`(function () {
+    document.querySelectorAll('.rolebar')[0].click();
+    document.querySelector('.sstep.repeated').click();
+    var b = document.querySelector('.markcopies'); var label = b ? b.innerText : '';
+    if (b) b.click();
+    var ticked = {}; Array.prototype.forEach.call(document.querySelectorAll('tbody input[type=checkbox]'), function (c) { ticked[c.getAttribute('aria-label').replace('Reviewed: ', '')] = c.checked; });
+    return { label: label, ticked: ticked };
+  })()`);
+  assert.match(states.label, /Mark the 4 copies reviewed/);
+  for (const t of ['asset', 'location', 'cost', 'item']) assert.equal(states.ticked[`src/${t}/${t}.mapper.js`], true, t);
+  assert.equal(states.ticked['src/space/space.mapper.js'], false, 'the file to read stays unticked');
+  assert.equal(states.ticked['src/observation/observation.mapper.js'], false, 'the differing file stays unticked');
+}));
+
+test('v3 session file page has no .filebanner and no .chip.dim', { skip }, () => { const an = v4(); an.version = 3; ['work', 'example', 'notInPr', 'ticketVsCode', 'dismissedGroups'].forEach((k) => delete an[k]); delete an.pr.point; an.story.steps.forEach((s) => { delete s.role; delete s.why; delete s.example; delete s.group; });
+  return withFile(an, 'src/util/a.js', async (p) => {
+    assert.equal(await p.count('.filebanner'), 0);
+    assert.equal(await p.count('.chip.dim'), 0);
+    assert.equal(await p.count('.filewhy'), 0);
+  }); });

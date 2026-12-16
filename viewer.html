@@ -195,6 +195,13 @@ td a.file{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
 .litem{flex-direction:column;gap:2px}
 .tvcrow .res{flex:none;width:190px;font-size:12px;letter-spacing:.04em;text-transform:uppercase}
 .notin>.sub,.tvc>.sub,.tvc>ul{margin:0;padding:6px 12px 8px 28px}
+.chip.core{border-width:2px;font-weight:600}
+.chip.dim{opacity:.55}
+.chip.small{min-height:20px;padding:0 6px;font-size:11px;margin-left:8px;text-transform:uppercase;letter-spacing:.05em}
+.chip.copy{opacity:.7;border-style:dashed}
+tr.dim td{opacity:.62}
+.filebanner{padding:8px 12px;border:1px solid var(--line);border-left:4px solid var(--edge);border-radius:8px;background:var(--panel);font-size:14px}
+.filewhy{font-size:14px;padding:4px 2px}
 .shand{display:flex;gap:10px;align-items:center;flex-wrap:wrap;width:100%;padding:8px 12px 8px 136px;background:var(--panel);border:0;border-bottom:1px solid var(--line);color:var(--ink);font:inherit;font-size:13px;text-align:left;cursor:pointer}
 .shand.sel{outline:3px solid var(--ink);outline-offset:-3px}
 .pill{background:var(--strong);color:var(--on-strong);font-weight:700;font-size:11px;letter-spacing:.04em;padding:3px 10px;border-radius:999px;white-space:nowrap}
@@ -910,6 +917,12 @@ td a.file{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
     if (st && st.group) {
       var g = st.group;
       kids.push(srow('Same change in several files', h('div', null, [h('div', { text: 'Read ' + g.read.map(base).join(', ') + (g.members.length ? '. The same change is also in: ' + g.members.map(function (m) { return m.name || m.files.map(base).join(', '); }).join(', ') + '.' : '.') + (g.note ? ' ' + g.note : '') })].concat(g.differs.map(function (x) { return h('div', { text: base(x.file) + ' differs: ' + x.how }); })))));
+      var copies = []; g.members.forEach(function (m) { m.files.forEach(function (pth) { if (g.read.indexOf(pth) < 0 && !g.differs.some(function (x) { return x.file === pth; }) && copies.indexOf(pth) < 0 && fileIndex(pth) >= 0) copies.push(pth); }); });
+      if (copies.length) kids.push(srow('', h('button', { class: 'btn small markcopies', type: 'button', text: 'Mark the ' + copies.length + ' cop' + (copies.length === 1 ? 'y' : 'ies') + ' reviewed', onclick: function () {
+        copies.forEach(function (pth) { S.reviewed[pth] = true; api('reviewed', { path: pth, value: true }).catch(function () {}); });
+        Array.prototype.forEach.call(document.querySelectorAll('input[type=checkbox]'), function (bx) { var l = bx.getAttribute('aria-label') || ''; if (l.indexOf('Reviewed: ') === 0 && copies.indexOf(l.slice(10)) >= 0) bx.checked = true; });
+        var rc = document.getElementById('rcount'); if (rc) rc.textContent = nDone() + ' of ' + files.length + ' reviewed';
+      } })));
     }
     if (d.from) kids.push(srow('Comes from', inline(h('span'), d.from)));
     if (d.to) kids.push(srow('Leads to', inline(h('span'), d.to)));
@@ -1010,12 +1023,36 @@ td a.file{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
     draw();
     return box;
   }
+  // The step a file is read under: the one whose role is the file's role, else its first.
+  function stepOfFile(f) {
+    var sts = (f.steps || []).map(stepById).filter(Boolean);
+    for (var i = 0; i < sts.length; i++) if (sts[i].role && sts[i].role === f.role) return sts[i];
+    return sts[0] || null;
+  }
+  function fileWhy(f) {
+    var st = stepOfFile(f); if (!st || !(st.why || st.example)) return null;
+    var kids = [];
+    if (st.why) kids.push(h('div', null, [h('b', { text: 'Why it\'s shaped this way: ' }), inline(h('span'), st.why)]));
+    if (st.example && (st.example.before || st.example.after)) kids.push(h('div', null, [h('b', { text: 'In the example: ' }), inline(h('span'), (st.example.before ? st.example.before : '') + (st.example.before && st.example.after ? ' → ' : '') + (st.example.after ? st.example.after : ''))]));
+    return h('div', { class: 'filewhy' }, kids);
+  }
+  function fileBanner(f) {
+    var kids = [];
+    if (f.movedFrom) kids.push(h('div', { text: 'Moved from ' + f.movedFrom + ', ' + f.similarity + '% unchanged' }));
+    if (f.differs) kids.push(h('div', { text: 'Differs from the others in its group: ' + f.differs }));
+    if (f.sameAs && f.sameAs !== f.path && !f.differs) {
+      var j = fileIndex(f.sameAs), link = j >= 0 ? h('a', { href: '#/file/' + (j + 1), text: base(f.sameAs) }) : base(f.sameAs);
+      kids.push(h('div', null, f.dim ? ['Same change as ', link, '. A comparison confirmed it, so you can skip this one.'] : ['Labelled as the same change as ', link, ' (a comparison did not confirm it, so read it).']));
+    }
+    return kids.length ? h('div', { class: 'filebanner' }, kids) : null;
+  }
   function fileStory(f) {
     storySel = null;
     var mine = (f.steps || []).map(function (id) { return stepNo(id); }).join(', ');
     return h('div', { style: 'display:flex;flex-direction:column;gap:6px' }, [
       h('div', { class: 'cap', text: 'Where this code sits' + (mine ? ' · this file is in step ' + mine : ' · this file is not part of the walkthrough') }),
-      storyBox(f, true)
+      storyBox(f, true),
+      fileWhy(f)
     ]);
   }
   function stepBadges(f) {
@@ -1080,15 +1117,15 @@ td a.file{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
   function pageTitle() { return 'Review in Context' + (pr.number ? ' - PR #' + pr.number : '') + (pr.title ? ' - ' + pr.title : ''); }
   function renderMap() {
     document.title = pageTitle();
-    var count = h('span', { class: 'sub', text: nDone() + ' of ' + files.length + ' reviewed' });
+    var count = h('span', { class: 'sub', id: 'rcount', text: nDone() + ' of ' + files.length + ' reviewed' });
     var rows = files.map(function (f, i) {
       var a = attnCount(f), nc = S.comments.filter(function (c) { return c.path === f.path; }).length;
       var box = h('input', { type: 'checkbox', 'aria-label': 'Reviewed: ' + f.path, onchange: function () { S.reviewed[f.path] = box.checked; count.textContent = nDone() + ' of ' + files.length + ' reviewed'; api('reviewed', { path: f.path, value: box.checked }).catch(function () {}); } });
       box.checked = !!S.reviewed[f.path];
-      return h('tr', null, [
+      return h('tr', { class: f.dim ? 'dim' : '' }, [
         h('td', { text: String(i + 1) }),
         STORY ? h('td', null, stepBadges(f)) : null,
-        h('td', null, [h('a', { class: 'file', href: '#/file/' + (i + 1), text: f.path }), f.summary ? h('div', { class: 'sub', text: f.summary }) : null]),
+        h('td', null, [h('a', { class: 'file', href: '#/file/' + (i + 1), text: f.path }), f.role === 'core' ? h('span', { class: 'chip core small', text: 'core' }) : f.dim ? h('span', { class: 'chip copy small', text: 'copy' }) : f.role ? h('span', { class: 'chip small', text: f.role }) : null, f.summary ? h('div', { class: 'sub', text: f.summary }) : null]),
         h('td', null, [h('span', { class: 'badge ' + f.status, text: f.status })]),
         h('td', { text: f.skipped ? 'not shown: ' + f.skipped : String((f.changes || []).length) }),
         h('td', null, [a ? h('span', { class: 'badge attn', text: a + ' to check' }) : null, nc ? h('span', { class: 'sub', text: ' ' + nc + ' comment' + (nc === 1 ? '' : 's') }) : null]),
@@ -1133,7 +1170,7 @@ td a.file{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
     var box = h('input', { type: 'checkbox', id: 'rev', onchange: function () { S.reviewed[f.path] = box.checked; cnt.textContent = ' · ' + nDone() + ' reviewed'; api('reviewed', { path: f.path, value: box.checked }).catch(function () {}); } });
     box.checked = !!S.reviewed[f.path];
     var chips = [];
-    for (var j = Math.max(0, idx - 1); j <= Math.min(N - 1, idx + 2); j++) chips.push(h('a', { class: 'chip' + (j === idx ? ' cur' : '') + (S.reviewed[files[j].path] && j !== idx ? ' done' : ''), href: '#/file/' + (j + 1), title: files[j].path, text: (j + 1) + ' ' + base(files[j].path) + ' · ' + files[j].status }));
+    for (var j = Math.max(0, idx - 1); j <= Math.min(N - 1, idx + 2); j++) chips.push(h('a', { class: 'chip' + (j === idx ? ' cur' : '') + (S.reviewed[files[j].path] && j !== idx ? ' done' : '') + (files[j].role === 'core' ? ' core' : '') + (files[j].dim && j !== idx ? ' dim' : ''), href: '#/file/' + (j + 1), title: files[j].path, text: (j + 1) + ' ' + base(files[j].path) + ' · ' + files[j].status }));
     var before = Math.max(0, idx - 1), after = Math.max(0, N - 1 - (idx + 2));
     function more(n, word) { return h('a', { class: 'sub', href: '#/map', title: 'See the whole list', text: n + ' ' + word + ' file' + (n === 1 ? '' : 's') }); }
     var code = h('div', { class: 'code', tabindex: '0', 'aria-label': 'Whole file, scrollable' });
@@ -1396,6 +1433,7 @@ td a.file{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
       ]),
       !STORY && !(f.flow && f.flow.length) && !f.skipped ? h('div', { style: 'display:flex;flex-direction:column;gap:6px' }, [h('div', { class: 'cap', text: 'Where this code sits' }), h('div', { class: 'rowx' }, [h('span', { class: 'sub', text: 'Claude did not describe where this file sits in the flow.' }), h('button', { class: 'btn small', type: 'button', text: 'Ask Claude where this sits', onclick: function () { openChat({ kind: 'file', path: f.path, label: f.path }, 'Where does this file sit in the overall flow? What runs before it and what runs after it?'); } })])]) : null,
       STORY && !f.skipped ? fileStory(f) : (f.flow && f.flow.length ? flowStrip(f) : null),
+      fileBanner(f),
       f.summary ? h('div', { class: 'sub', style: 'font-size:14px' }, [inline(h('span'), f.summary)]) : null,
       changes.length ? h('div', { class: 'jumps' }, [h('b', { text: 'Jump to' })].concat(jumpBtns)) : null,
       h('div', { class: 'stagewrap' }, [headsEl, stage]),
