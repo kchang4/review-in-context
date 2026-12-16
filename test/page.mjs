@@ -10,7 +10,7 @@ export const chromePath = CANDIDATES.find((p) => fs.existsSync(p)) || null;
 export async function openPage(url, { width = 1440, height = 900 } = {}) {
   if (!chromePath) throw new Error('no Chrome found (set CHROME)');
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'rcc-chrome-'));
-  const chrome = spawn(chromePath, ['--headless=new', '--remote-debugging-port=0', '--user-data-dir=' + profile, '--no-first-run', '--disable-gpu', '--hide-scrollbars', `--window-size=${width},${height}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const chrome = spawn(chromePath, ['--headless=new', '--remote-debugging-port=0', '--user-data-dir=' + profile, '--no-first-run', '--disable-gpu', '--hide-scrollbars', `--window-size=${width},${height}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'], detached: true });
   const port = await new Promise((resolve, reject) => {
     let buf = ''; const t = setTimeout(() => reject(new Error('Chrome did not start')), 15000);
     chrome.stderr.on('data', (d) => { buf += d; const m = /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//.exec(buf); if (m) { clearTimeout(t); resolve(m[1]); } });
@@ -40,6 +40,12 @@ export async function openPage(url, { width = 1440, height = 900 } = {}) {
     text: (sel) => evalJs(`(document.querySelector(${JSON.stringify(sel)})||{}).innerText||''`),
     count: (sel) => evalJs(`document.querySelectorAll(${JSON.stringify(sel)}).length`),
     click: (sel, i = 0) => evalJs(`(document.querySelectorAll(${JSON.stringify(sel)})[${i}]).click(), true`),
-    async close() { try { ws.close(); } catch { /* ignore */ } chrome.kill('SIGKILL'); fs.rmSync(profile, { recursive: true, force: true }); },
+    async close() {
+      try { ws.close(); } catch { /* ignore */ }
+      // kill the whole process group (Chrome's helpers hold the stderr pipe open) and let go of the pipe so node can exit
+      try { process.kill(-chrome.pid, 'SIGKILL'); } catch { chrome.kill('SIGKILL'); }
+      chrome.stderr.destroy(); chrome.unref();
+      fs.rmSync(profile, { recursive: true, force: true });
+    },
   };
 }
