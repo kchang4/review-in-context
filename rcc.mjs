@@ -83,6 +83,41 @@ function detectPr() {
   return j;
 }
 
+// Suggest files that carry the same change (for example one mapper per record type). Deterministic and offline:
+// take each file's changed lines, blank out the words that make its path different from the others (a record type's name
+// in lower, Capitalised and plural form), and compare what is left. A file joins the first group whose first file it matches
+// at 80% or more; files with fewer than 3 changed lines are never grouped, so a shared import line is not a "group".
+const GROUP_MATCH = 0.8, GROUP_MIN_LINES = 3;
+function pathWords(p) {
+  const out = new Set();
+  p.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3).forEach((w) => {
+    out.add(w); out.add(w + 's'); out.add(w + 'es'); if (w.endsWith('es') && w.length > 4) out.add(w.slice(0, -2)); if (w.endsWith('s') && w.length > 3) out.add(w.slice(0, -1));
+  });
+  return [...out].sort((a, b) => b.length - a.length);
+}
+function normalisedChange(f) {
+  const re = new RegExp(pathWords(f.path).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'gi');
+  const set = new Set();
+  for (const r of f.lines) if (r.k !== ' ') { const t = r.t.trim(); if (t) set.add(r.k + t.replace(re, '§')); }
+  return set;
+}
+function matchShare(a, b) {
+  if (!a.size || !b.size) return 0;
+  let both = 0; for (const x of a) if (b.has(x)) both++;
+  return both / Math.max(a.size, b.size);
+}
+function suggestGroups(files) {
+  const groups = [];
+  for (const f of files) {
+    if (f.skipped || lightKind(f.path)) continue;
+    const norm = normalisedChange(f);
+    if (norm.size < GROUP_MIN_LINES) continue;
+    const g = groups.find((x) => matchShare(x.norm, norm) >= GROUP_MATCH);
+    if (g) { g.files.push(f.path); g.share = Math.min(g.share, matchShare(g.norm, norm)); } else groups.push({ files: [f.path], norm, share: 1 });
+  }
+  return groups.filter((g) => g.files.length >= 2).map((g, i) => ({ id: 'g' + (i + 1), files: g.files.slice().sort(), share: Math.round(g.share * 100) / 100 }));
+}
+
 function skeleton(baseArg) {
   attempt(() => git('rev-parse', '--git-dir'), null) || die('run this inside a git repository.');
   const root = repoRoot();
@@ -112,6 +147,7 @@ function skeleton(baseArg) {
     const status = st[0] === 'A' ? 'added' : st[0] === 'D' ? 'deleted' : st[0] === 'R' ? 'renamed' : 'modified';
     const f = { path: p, status, lines: [], changes: [], adds: 0, dels: 0 };
     if (oldPath && oldPath !== p) f.oldPath = oldPath;
+    if (st[0] === 'R' && /^R\d+$/.test(st)) f.similarity = parseInt(st.slice(1), 10);
     const skip = SKIP.find(([re]) => re.test(p));
     if (skip) { f.skipped = skip[1]; files.push(f); continue; }
     let rows = [];
@@ -149,7 +185,8 @@ function skeleton(baseArg) {
     files.push(f);
   }
   files.sort((x, y) => (x.skipped ? 1 : 0) - (y.skipped ? 1 : 0));
-  const out = { pr: { repo: pr ? pr.repo : '', number: pr ? pr.number : null, url: pr ? pr.url : '', title: pr ? pr.title : '', body: pr ? pr.body : '', base, head, sha, mergeBase: mb, prHeadSha: pr ? pr.headRefOid : '' }, files };
+  const groups = suggestGroups(files);
+  const out = { groups, pr: { repo: pr ? pr.repo : '', number: pr ? pr.number : null, url: pr ? pr.url : '', title: pr ? pr.title : '', body: pr ? pr.body : '', base, head, sha, mergeBase: mb, prHeadSha: pr ? pr.headRefOid : '' }, files };
   writeJSON(P('skeleton.json'), out);
   touchMeta({ id, repoPath: root, repoName: path.basename(root), branch: head, base, sha, prNumber: pr ? pr.number : null, prTitle: pr ? pr.title : '', createdAt: Date.now(), files: files.length, analysed: false });
   setPointer(root, id);
@@ -166,6 +203,12 @@ function skeleton(baseArg) {
       console.log('     change ' + (k + 1) + ': ' + (ns.length ? 'new lines ' + ns[0] + '-' + ns[ns.length - 1] : 'old lines ' + os[0] + '-' + os[os.length - 1] + ' (removed only)'));
     });
   });
+  const moved = files.filter((f) => f.oldPath && f.similarity != null);
+  if (groups.length) {
+    console.log('\nSuggested groups (files that carry the same change; confirm them in annotations.json, see SKILL.md):');
+    groups.forEach((g) => console.log('  ' + g.id + ' (' + g.files.length + ' files, ' + Math.round(g.share * 100) + '% match): ' + g.files.join(', ')));
+  }
+  moved.forEach((f) => console.log('Moved: ' + f.oldPath + ' -> ' + f.path + ' (' + f.similarity + '% unchanged)'));
   console.log('\nWrote ' + P('skeleton.json') + '. Next: write ' + P('annotations.json') + ', then run: build');
 }
 
