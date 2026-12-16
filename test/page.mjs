@@ -60,6 +60,7 @@ export async function openPage(url, { width = 1440, height = 900 } = {}) {
     };
     return {
       evalJs, waitFor, close,
+      screenshot: async (file) => { const r = await send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(file, Buffer.from(r.result.data, 'base64')); return file; },
       text: (sel) => evalJs(`(document.querySelector(${JSON.stringify(sel)})||{}).innerText||''`),
       count: (sel) => evalJs(`document.querySelectorAll(${JSON.stringify(sel)}).length`),
       click: (sel, i = 0) => evalJs(`(document.querySelectorAll(${JSON.stringify(sel)})[${i}]).click(), true`),
