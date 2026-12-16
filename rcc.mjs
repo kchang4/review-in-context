@@ -409,6 +409,10 @@ function merge() {
 // <session>/brief/INDEX.md (short: the story, one line per file, the term list), story.md, glossary.md, files/NN-name.md (one per changed file).
 // Written by `build` from data.json with no AI involved. Read INDEX.md first, then only the one page a question needs.
 const briefName = (i, p) => String(i + 1).padStart(2, '0') + '-' + path.basename(p).replace(/[^\w.-]/g, '_') + '.md';
+function exampleBasis(e) {
+  if (e.unchanged) return 'this workflow already exists and should behave the same';
+  return e.source === 'scenario' ? 'from a ticket scenario' : e.source === 'test' ? 'from the PR\'s tests' : e.source === 'constructed' ? 'constructed, not run' : 'source not stated';
+}
 function writeBrief(data) {
   const dir = P('brief'), fdir = path.join(dir, 'files');
   fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(fdir, { recursive: true });
@@ -439,9 +443,13 @@ function writeBrief(data) {
     fs.writeFileSync(path.join(fdir, briefName(i, f.path)), text);
   });
   if (story) {
-    const L = ['# The story of this PR', ''];
+    const L = ['# The walkthrough of this PR', ''];
+    if (data.example) { const e = data.example; L.push('## The example: ' + one(e.title) + ' (' + exampleBasis(e) + ')', '', one(e.setup)); (e.scenario || []).forEach((x) => L.push('- ' + one(x.line) + ' -> ' + (x.owner === 'here' ? 'this PR' : x.owner || 'nobody found') + (x.note ? ' (' + one(x.note) + ')' : ''))); (e.extras || []).forEach((x) => L.push('- Also: ' + one(x.title) + (x.reaches ? ' reaches ' + one(x.reaches) : ''))); (e.unreached || []).forEach((x) => L.push('- Not reached by any example: ' + one(x))); L.push(''); }
     story.steps.forEach((st, i) => {
-      L.push('## ' + (i + 1) + '. ' + st.label + ' (' + sysName(st.system) + ')', '', one(st.short));
+      L.push('## ' + (i + 1) + '. ' + st.label + ' (' + sysName(st.system) + ')' + (st.role ? ' [' + st.role + ']' : ''), '', one(st.short));
+      if (st.why) L.push('- Why: ' + one(st.why));
+      if (st.example) L.push('- In the example: before: ' + one(st.example.before) + ' | after: ' + one(st.example.after));
+      if (st.group) { const g = st.group; L.push('- Same change in several files: read ' + g.read.join(', ') + (g.members.length ? '; the same change is in ' + g.members.map((x) => x.name || x.files.join(', ')).join(', ') : '') + (g.note ? '. ' + one(g.note) : '')); g.differs.forEach((x) => L.push('- Differs: ' + x.file + ': ' + one(x.how))); }
       if (st.from) L.push('- Comes from: ' + one(st.from)); if (st.to) L.push('- Leads to: ' + one(st.to)); if (st.watch) L.push('- Watch for: ' + one(st.watch));
       L.push('- Files: ' + ((st.files || []).length ? st.files.map((p) => { const j = files.findIndex((f) => f.path === p); return p + (j >= 0 ? ' (files/' + briefName(j, p) + ')' : ''); }).join(', ') : 'none (not changed in this PR)'), '');
       const hd = (story.handoffs || []).find((x) => String(x.after) === String(st.id));
@@ -449,14 +457,35 @@ function writeBrief(data) {
     });
     fs.writeFileSync(path.join(dir, 'story.md'), L.join('\n'));
   }
+  const hasTicketPage = !!((data.notInPr && data.notInPr.length) || data.ticketVsCode);
+  if (hasTicketPage) {
+    const L = ['# Not in this PR, and what the ticket says against what the code does', ''];
+    if (data.notInPr) { L.push('## Not in this PR', ''); data.notInPr.forEach((x) => L.push('- ' + one(x.what) + (x.where ? ' -> ' + one(x.where) : '') + (x.source ? ' (' + x.source + ')' : '') + (x.note ? ': ' + one(x.note) : ''))); L.push(''); }
+    if (data.ticketVsCode) {
+      const t = data.ticketVsCode, order = ['differently', 'not-in-pr', 'not-in-ticket', 'as-written'];
+      L.push('## ' + (t.basis === 'pr-description' ? 'PR description says / code does (no ticket was read)' : 'Ticket says / code does' + (t.ticket ? ' (' + t.ticket + ')' : '')), '');
+      t.items.slice().sort((a, b) => order.indexOf(a.result) - order.indexOf(b.result)).forEach((x) => L.push('- [' + (x.result || '?') + '] ' + one(x.requirement) + (x.note ? ': ' + one(x.note) : '') + ((x.files || []).length ? ' (' + x.files.join(', ') + ')' : '')));
+      if (t.unchecked.length) { L.push('', 'Could not be checked:'); t.unchecked.forEach((x) => L.push('- ' + one(x))); }
+      L.push('');
+    }
+    fs.writeFileSync(path.join(dir, 'ticket.md'), L.join('\n'));
+  }
   const terms = Object.keys(glossary || {});
   if (terms.length) fs.writeFileSync(path.join(dir, 'glossary.md'), ['# Terms used in this review', ''].concat(terms.map((k) => { const g = glossary[k]; return '- **' + (g.term || k) + '**' + (g.kind ? ' (' + g.kind + ')' : '') + ': ' + one(g.short) + (g.detail ? ' ' + one(g.detail) : ''); })).join('\n') + '\n');
   const I = ['# ' + (pr.number ? 'PR #' + pr.number + ': ' : '') + (pr.title || 'Changes on this branch'), '', pr.base + ' … ' + (pr.head || 'HEAD') + ' @ ' + String(pr.sha || '').slice(0, 7)];
   if (pr.summary) I.push('', one(pr.summary));
+  if (pr.point && pr.point.length) I.push('', '## The point', '', ...pr.point.map((x) => '- ' + one(x)));
+  if (data.work) {
+    const w = data.work;
+    I.push('', '## Bigger picture' + (w.title ? ': ' + one(w.title) : ''), '', w.steps.map((st, k) => (st.here ? '[' + (k + 1) + ' ' + one(st.label) + ' (' + (st.ticket || 'this PR') + ') - THIS PR]' : (k + 1) + ' ' + one(st.label) + (st.ticket ? ' (' + st.ticket + (st.status ? ', ' + st.status : '') + ')' : ' (no ticket)')) + (st.outside ? ' [from other work]' : '') + (st.corrected ? ' [corrected by reviewer]' : '')).join(' · '));
+    if (w.asOf) I.push('', 'As of ' + w.asOf + '. Sources are in `rcc work`; a step marked "not found" has no ticket.');
+  }
+  if (data.example) { const e = data.example; I.push('', '## Follow this example (' + exampleBasis(e) + ')', '', one(e.title) + (e.coreCount ? ' - passes through ' + e.coveredCore + ' of ' + e.coreCount + ' core steps' : '') + ' (details: story.md)'); }
   if (story) { I.push('', '## Story (details: story.md)'); story.steps.forEach((st, i) => I.push((i + 1) + '. [' + sysName(st.system) + '] ' + st.label + ' – ' + clip(st.short, 110))); I.push(''); (story.handoffs || []).forEach((hd) => I.push('- Handoff after step ' + stepNo(hd.after) + ': ' + hd.label)); }
   I.push('', '## Files, in review order (page numbers match the page: #/file/N)', '', '| # | File | Step | +/− | Flags | What changed | Notes |', '|---|---|---|---|---|---|---|');
   files.forEach((f, i) => I.push('| ' + (i + 1) + ' | ' + f.path + ' | ' + ((f.steps || []).map(stepNo).join(',') || '–') + ' | +' + (f.adds || 0) + ' −' + (f.dels || 0) + ' | ' + ((f.changes || []).filter((c) => c.level === 'attention').length || '') + ' | ' + clip(f.summary, 90).replace(/\|/g, '/') + ' | files/' + briefName(i, f.path) + ' |'));
   if (terms.length) I.push('', '## Terms (definitions: glossary.md)', '', terms.map((k) => (glossary[k].term || k)).join(', '));
+  if (hasTicketPage) I.push('', '## Not in this PR, and ticket versus code (details: ticket.md)');
   I.push('', '## How to use these notes', '', '- A question about a file or line: open that file\'s page under files/. Do not read the others.', '- A question about how the pieces fit: story.md. About a word: glossary.md.', '- Something not covered here: read the real code with git. These notes are conclusions, not source.', '- The reviewer\'s ticket chain is in `rcc tickets`; the PR conversation is `rcc comments`.');
   fs.writeFileSync(path.join(dir, 'INDEX.md'), I.join('\n') + '\n');
   return { index: I.join('\n').length, total: Object.values(sizes).reduce((a, b) => a + b, 0) + I.join('\n').length };

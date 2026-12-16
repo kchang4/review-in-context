@@ -121,3 +121,40 @@ test('warnings', () => {
     assert.equal(r.code, 2, String(re));
   }
 });
+
+const brief = (name) => fs.readFileSync(path.join(sess, 'brief', name), 'utf8');
+
+test('brief index carries the point, bigger picture and example', () => {
+  build(v4());
+  const i = brief('INDEX.md');
+  assert.match(i, /## The point[\s\S]*A blank value can mean three things\./);
+  assert.match(i, /## Bigger picture[\s\S]*1 Read values from a parent \(ORG-10, Shipped\)[\s\S]*\[2 Store why a value is blank[^\]]*THIS PR\]/);
+  assert.match(i, /## Follow this example[\s\S]*One record with three fields[\s\S]*passes through 2 of 2 core steps/);
+  assert.match(i, /ticket\.md/);
+});
+
+test('story notes carry role and why', () => {
+  build(v4());
+  const s = brief('story.md');
+  assert.match(s, /## 1\. Decide which kind of blank \(API\) \[core\]/);
+  assert.match(s, /- Why: It tests that a key exists, not that it is null\./);
+  assert.match(s, /read src\/space\/space\.mapper\.js/);
+  assert.match(s, /Needs a cast: its view lacks the column\./);
+});
+
+test('ticket notes list differences first', () => {
+  build(v4());
+  const t = brief('ticket.md');
+  assert.match(t, /## Not in this PR[\s\S]*Showing the reason to anyone[\s\S]*ORG-13/);
+  assert.ok(t.indexOf('Missing reference rule') > 0 && t.indexOf('Missing reference rule') < t.indexOf('Nullable column'));
+  assert.match(t, /design document the ticket cites is not in the repository/);
+});
+
+test('v3 session writes no ticket.md', () => {
+  const an = v4(); an.version = 3;
+  ['work', 'example', 'notInPr', 'ticketVsCode', 'dismissedGroups'].forEach((k) => delete an[k]); delete an.pr.point;
+  an.story.steps.forEach((x) => { delete x.role; delete x.why; delete x.example; delete x.group; });
+  build(an);
+  assert.equal(fs.existsSync(path.join(sess, 'brief', 'ticket.md')), false);
+  assert.doesNotMatch(brief('INDEX.md'), /## The point|## Bigger picture|## Follow this example/);
+});
