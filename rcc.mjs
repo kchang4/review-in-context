@@ -31,7 +31,8 @@ const SKIP = [
 
 // Bump when annotations.json gains a requirement, so older files are flagged by build and resume.
 // 2: every file needs a "flow".  3: every non-test change needs starts/uses (or startsNone/usesNone), plus this "version" field.
-const ANNOTATION_VERSION = 3;
+// 4: optional point, bigger picture, roles, example, not-in-this-PR and ticket-vs-code (older files still build, with a note).
+const ANNOTATION_VERSION = 4, ANNOTATION_MIN = 3;
 // Tests and docs need no hand-traced callers. A file can also say "kind": "test" or "docs" in annotations.json.
 const LIGHT = [
   [/(^|\/)(__tests__|__mocks__|tests?|specs?|e2e|fixtures)\//i, 'test'],
@@ -83,6 +84,46 @@ function detectPr() {
   return j;
 }
 
+// Suggest files that carry the same change (for example one mapper per record type). Deterministic and offline:
+// take each file's changed lines, blank out the words that make its path different from the others (a record type's name
+// in lower, Capitalised and plural form), and compare what is left. A file joins the first group whose first file it matches
+// at 80% or more; files with fewer than 3 changed lines are never grouped, so a shared import line is not a "group".
+const GROUP_MATCH = 0.8, GROUP_MIN_LINES = 3;
+function pathWords(p) {
+  const out = new Set();
+  p.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3).forEach((w) => {
+    out.add(w); out.add(w + 's'); out.add(w + 'es'); if (w.endsWith('es') && w.length > 4) out.add(w.slice(0, -2)); if (w.endsWith('s') && w.length > 3) out.add(w.slice(0, -1));
+  });
+  return [...out].sort((a, b) => b.length - a.length);
+}
+function normalisedChange(f) {
+  const re = new RegExp(pathWords(f.path).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'gi');
+  const set = new Set();
+  for (const r of f.lines) if (r.k !== ' ') { const t = r.t.trim(); if (t) set.add(r.k + t.replace(re, '§')); }
+  return set;
+}
+function matchShare(a, b) {
+  if (!a.size || !b.size) return 0;
+  let both = 0; for (const x of a) if (b.has(x)) both++;
+  return both / Math.max(a.size, b.size);
+}
+function suggestGroups(files) {
+  const groups = [];
+  for (const f of files) {
+    if (f.skipped || lightKind(f.path)) continue;
+    const norm = normalisedChange(f), side = (k) => [...norm].filter((x) => x[0] === k).length;
+    if (Math.max(side('+'), side('-')) < GROUP_MIN_LINES) continue; // a modified line counts once, not as a removal plus an addition
+    const g = groups.find((x) => matchShare(x.norm, norm) >= GROUP_MATCH);
+    if (g) { g.files.push(f.path); g.norms[f.path] = norm; g.share = Math.min(g.share, matchShare(g.norm, norm)); } else groups.push({ files: [f.path], norm, norms: { [f.path]: norm }, share: 1 });
+  }
+  const r2 = (n) => Math.round(n * 100) / 100;
+  return groups.filter((g) => g.files.length >= 2).map((g, i) => {
+    const files = g.files.slice().sort(), shares = {};
+    files.forEach((a) => { shares[a] = {}; files.forEach((b) => { if (a !== b) shares[a][b] = r2(matchShare(g.norms[a], g.norms[b])); }); });
+    return { id: 'g' + (i + 1), files, share: r2(g.share), shares };
+  });
+}
+
 function skeleton(baseArg) {
   attempt(() => git('rev-parse', '--git-dir'), null) || die('run this inside a git repository.');
   const root = repoRoot();
@@ -112,6 +153,7 @@ function skeleton(baseArg) {
     const status = st[0] === 'A' ? 'added' : st[0] === 'D' ? 'deleted' : st[0] === 'R' ? 'renamed' : 'modified';
     const f = { path: p, status, lines: [], changes: [], adds: 0, dels: 0 };
     if (oldPath && oldPath !== p) f.oldPath = oldPath;
+    if (st[0] === 'R' && /^R\d+$/.test(st)) f.similarity = parseInt(st.slice(1), 10);
     const skip = SKIP.find(([re]) => re.test(p));
     if (skip) { f.skipped = skip[1]; files.push(f); continue; }
     let rows = [];
@@ -149,7 +191,8 @@ function skeleton(baseArg) {
     files.push(f);
   }
   files.sort((x, y) => (x.skipped ? 1 : 0) - (y.skipped ? 1 : 0));
-  const out = { pr: { repo: pr ? pr.repo : '', number: pr ? pr.number : null, url: pr ? pr.url : '', title: pr ? pr.title : '', body: pr ? pr.body : '', base, head, sha, mergeBase: mb, prHeadSha: pr ? pr.headRefOid : '' }, files };
+  const groups = suggestGroups(files);
+  const out = { groups, pr: { repo: pr ? pr.repo : '', number: pr ? pr.number : null, url: pr ? pr.url : '', title: pr ? pr.title : '', body: pr ? pr.body : '', base, head, sha, mergeBase: mb, prHeadSha: pr ? pr.headRefOid : '' }, files };
   writeJSON(P('skeleton.json'), out);
   touchMeta({ id, repoPath: root, repoName: path.basename(root), branch: head, base, sha, prNumber: pr ? pr.number : null, prTitle: pr ? pr.title : '', createdAt: Date.now(), files: files.length, analysed: false });
   setPointer(root, id);
@@ -166,6 +209,12 @@ function skeleton(baseArg) {
       console.log('     change ' + (k + 1) + ': ' + (ns.length ? 'new lines ' + ns[0] + '-' + ns[ns.length - 1] : 'old lines ' + os[0] + '-' + os[os.length - 1] + ' (removed only)'));
     });
   });
+  const moved = files.filter((f) => f.oldPath && f.similarity != null);
+  if (groups.length) {
+    console.log('\nSuggested groups (files that carry the same change; confirm them in annotations.json, see SKILL.md):');
+    groups.forEach((g) => console.log('  ' + g.id + ' (' + g.files.length + ' files, ' + Math.round(g.share * 100) + '% match): ' + g.files.join(', ')));
+  }
+  moved.forEach((f) => console.log('Moved: ' + f.oldPath + ' -> ' + f.path + ' (' + f.similarity + '% unchanged)'));
   console.log('\nWrote ' + P('skeleton.json') + '. Next: write ' + P('annotations.json') + ', then run: build');
 }
 
@@ -174,7 +223,8 @@ function merge() {
   const an = readJSON(P('annotations.json'), {});
   const warn = [];
   const ents = an.entities || {}, afiles = an.files || {};
-  if (!(an.version >= ANNOTATION_VERSION)) warn.push('annotations.json is ' + (an.version ? 'version ' + an.version : 'missing "version"') + ', the skill now expects ' + ANNOTATION_VERSION + '. Re-read SKILL.md section 3, fix what it asks for (see the warnings below), then add "version": ' + ANNOTATION_VERSION + ' at the top level.');
+  if (!(an.version >= ANNOTATION_MIN)) warn.push('annotations.json is ' + (an.version ? 'version ' + an.version : 'missing "version"') + ', the skill now expects at least ' + ANNOTATION_MIN + '. Re-read SKILL.md section 3, fix what it asks for (see the warnings below), then add "version": ' + ANNOTATION_VERSION + ' at the top level.');
+  const notes = an.version >= ANNOTATION_MIN && an.version < ANNOTATION_VERSION ? ['NOTE: annotations.json is version ' + an.version + '. Version ' + ANNOTATION_VERSION + ' adds the point, the bigger picture, step roles and reasons, an example, "Not in this PR" and "Ticket says / code does" (all optional; this file builds as it is). See SKILL.md section 3.'] : [];
   const realLines = {};
   const fileAt = (p) => (p in realLines ? realLines[p] : (realLines[p] = attempt(() => splitLines(git('show', sk.pr.sha + ':' + p)), null) || attempt(() => splitLines(git('show', sk.pr.mergeBase + ':' + p)), null)));
   Object.keys(afiles).forEach((p) => { if (!sk.files.some((f) => f.path === p)) warn.push('annotations name a file that is not in the diff: ' + p); });
@@ -203,6 +253,91 @@ function merge() {
     story.steps.forEach((st, i) => { const n = story.steps[i + 1]; if (n && n.system !== st.system && !story.handoffs.some((hd) => String(hd.after) === String(st.id))) warn.push('story: steps "' + st.id + '" (' + st.system + ') and "' + n.id + '" (' + n.system + ') are in different systems but have no handoff between them. Add { "after": "' + st.id + '", "label": "what carries the data across" }.'); });
   }
   Object.entries(glossary).forEach(([k, g]) => { if (!g || !g.short) warn.push('glossary "' + k + '": missing "short" (a one-line plain-language definition).'); });
+  // ---- Version 4 (all optional): the point, the bigger picture, roles and reasons, an example, and two lists. A bad key is dropped with a warning. ----
+  const ROLES = ['core', 'repeated', 'plumbing', 'tests'], SOURCES = ['ticket+code', 'ticket', 'title', 'code', 'inferred', 'not found'], RESULTS = ['as-written', 'differently', 'not-in-pr', 'not-in-ticket'], EX_SOURCES = ['scenario', 'test', 'constructed'];
+  const isList = Array.isArray, isObj = (x) => !!x && typeof x === 'object' && !isList(x), strs = (x) => isList(x) && x.every((y) => typeof y === 'string');
+  const longLabel = (what, label) => { if (String(label || '').length > FLOW_LABEL_MAX) warn.push('label over ' + FLOW_LABEL_MAX + ' characters: ' + what + ' ("' + String(label).slice(0, 20) + '…")'); };
+  const prOver = Object.assign({}, an.pr || {});
+  if ('point' in prOver) {
+    if (!strs(prOver.point)) { warn.push('pr.point must be a list of up to 3 short sentences (strings); dropped.'); delete prOver.point; }
+    else if (prOver.point.length > 3) { warn.push('pr.point has ' + prOver.point.length + ' sentences; only the first 3 are kept.'); prOver.point = prOver.point.slice(0, 3); }
+    else if (!prOver.point.length) delete prOver.point;
+  }
+  if (story) story.steps.forEach((st) => {
+    const id = String(st.id);
+    if ('role' in st && !ROLES.includes(st.role)) { warn.push('unknown role: ' + st.role + ' (step "' + id + '"). Use core, repeated, plumbing or tests.'); delete st.role; }
+    if (st.role === 'core' && !st.why) warn.push('core step "' + id + '" has no why: add one or two sentences on why the change is shaped this way.');
+    if ('example' in st && !isObj(st.example)) { warn.push('step "' + id + '": example must be { "before", "after" }; dropped.'); delete st.example; }
+    const hadGroup = 'group' in st;
+    if (hadGroup) {
+      const g = st.group;
+      if (!isObj(g) || !strs(g.read) || !g.read.length) { warn.push('step "' + id + '": group.read must be a list of the file paths to read; group dropped.'); delete st.group; }
+      else {
+        if ('members' in g && !isList(g.members)) warn.push('step "' + id + '": group.members must be a list of { "name", "files" }; ignored.');
+        if ('differs' in g && !isList(g.differs)) warn.push('step "' + id + '": group.differs must be a list of { "file", "how" }; ignored.');
+        g.members = isList(g.members) ? g.members.filter((x) => isObj(x) && strs(x.files)) : []; g.differs = isList(g.differs) ? g.differs.filter((x) => isObj(x) && x.file) : [];
+        const inStep = new Set(st.files || []);
+        [].concat(g.read, ...g.members.map((x) => x.files), g.differs.map((x) => x.file)).forEach((p) => { if (!inStep.has(p)) warn.push('group file not in the step\'s files: ' + p + ' (step "' + id + '")'); });
+      }
+    }
+    if (st.role === 'repeated' && !hadGroup) warn.push('repeated step "' + id + '" needs group.read: the file to read; the others are copies.');
+  });
+  if (an.version >= 4 && isList(sk.groups)) {
+    const covered = (story ? story.steps : []).filter((st) => st.group).map((st) => new Set([].concat(st.group.read, ...st.group.members.map((x) => x.files))));
+    const dismissed = (isList(an.dismissedGroups) ? an.dismissedGroups : []).filter(isObj).map((d) => { if (!d.why) warn.push('dismissedGroups entry needs a "why".'); return new Set(strs(d.files) ? d.files : []); });
+    sk.groups.forEach((g) => { if (![...covered, ...dismissed].some((set) => g.files.every((f) => set.has(f)))) warn.push('suggested group ' + g.id + ' is not used: use it as a step\'s group, or list it under dismissedGroups with a reason (' + g.files.slice(0, 3).join(', ') + (g.files.length > 3 ? ', …' : '') + ').'); });
+  }
+  let work = null;
+  if ('work' in an) {
+    const w = an.work;
+    const wsteps = isObj(w) && isList(w.steps) ? w.steps.filter(isObj) : [];
+    if (isObj(w) && isList(w.steps) && wsteps.length < w.steps.length) warn.push('work.steps: ' + (w.steps.length - wsteps.length) + ' entr' + (w.steps.length - wsteps.length === 1 ? 'y is' : 'ies are') + ' not an object; dropped.');
+    if (!wsteps.length) warn.push('work.steps must be a non-empty list of bigger-picture steps; "work" dropped.');
+    else {
+      work = Object.assign({}, w, { steps: wsteps });
+      wsteps.forEach((st, i) => {
+        longLabel('work step ' + (i + 1), st.label);
+        if ('source' in st && !SOURCES.includes(st.source)) warn.push('unknown source: ' + st.source + ' (work step ' + (i + 1) + ')');
+      });
+      const here = wsteps.filter((st) => st.here).length;
+      if (here !== 1) warn.push('work needs exactly one step marked here (found ' + here + ').');
+    }
+  }
+  let example = null;
+  if ('example' in an) {
+    const e = an.example;
+    if (!isObj(e)) warn.push('example must be an object; dropped.');
+    else {
+      example = Object.assign({}, e);
+      if ('source' in e && !EX_SOURCES.includes(e.source)) warn.push('unknown example.source: ' + e.source + ' (use scenario, test or constructed).');
+      const ids = new Set((story ? story.steps : []).map((st) => String(st.id)));
+      if (!strs(e.covers)) { if ('covers' in e) warn.push('example.covers must be a list of walkthrough step ids; dropped.'); example.covers = []; }
+      else example.covers = e.covers.filter((id) => { if (!ids.has(id)) warn.push('example.covers names an unknown step: ' + id); return ids.has(id); });
+      const objs = (k) => { if (!(k in e)) return []; if (!isList(e[k])) { warn.push('example.' + k + ' must be a list of objects; dropped.'); return []; } const ok = e[k].filter(isObj); if (ok.length < e[k].length) warn.push('example.' + k + ': entries that are not objects were dropped.'); return ok; };
+      example.extras = objs('extras'); example.scenario = objs('scenario'); example.unreached = strs(e.unreached) ? e.unreached : [];
+      if ('table' in e && !(isObj(e.table) && isList(e.table.head) && isList(e.table.rows) && e.table.rows.every(isList))) { warn.push('example.table must be { \"head\": [..], \"rows\": [[..]] } ; dropped.'); delete example.table; }
+      const core = (story ? story.steps : []).filter((st) => st.role === 'core').map((st) => String(st.id));
+      example.coreCount = core.length; example.coveredCore = example.covers.filter((id) => core.includes(id)).length;
+    }
+  }
+  let notInPr = null;
+  if ('notInPr' in an) {
+    if (!isList(an.notInPr) || !an.notInPr.every((x) => isObj(x) && x.what)) warn.push('notInPr must be a list of { "what", "where", "source" }; dropped.');
+    else { notInPr = an.notInPr; notInPr.forEach((x) => { if ('source' in x && !SOURCES.includes(x.source)) warn.push('unknown source: ' + x.source + ' (notInPr "' + String(x.what).slice(0, 20) + '")'); }); }
+  }
+  let ticketVsCode = null;
+  if ('ticketVsCode' in an) {
+    const t = an.ticketVsCode;
+    if (!isObj(t) || !isList(t.items)) warn.push('ticketVsCode must be { "ticket", "basis", "items": [...] }; dropped.');
+    else {
+      const items = t.items.filter(isObj);
+      if (items.length < t.items.length) warn.push('ticketVsCode.items: entries that are not objects were dropped.');
+      ticketVsCode = Object.assign({}, t, { items, unchecked: strs(t.unchecked) ? t.unchecked : [] });
+      if ('basis' in t && t.basis !== 'ticket' && t.basis !== 'pr-description') { warn.push('ticketVsCode.basis must be ticket or pr-description.'); delete ticketVsCode.basis; }
+      if (!ticketVsCode.basis) ticketVsCode.basis = t.ticket ? 'ticket' : 'pr-description';
+      items.forEach((x) => { if (x && 'result' in x && !RESULTS.includes(x.result)) warn.push('unknown result: ' + x.result + ' (ticketVsCode "' + String(x.requirement || '').slice(0, 20) + '")'); });
+    }
+  }
   const files = sk.files.map((f) => {
     const a = afiles[f.path] || {};
     const light = !f.skipped && (a.kind === 'test' || a.kind === 'docs' ? a.kind : lightKind(f.path));
@@ -242,6 +377,22 @@ function merge() {
     const auto = light && !afiles[f.path] ? 'Only ' + light + ' files changed here (+' + f.adds + ' -' + f.dels + '); not traced in detail.' : '';
     return Object.assign({}, f, { light: light || undefined, summary: a.summary || auto, before: a.before || '', after: a.after || '', flow: a.flow || [], types: a.types || [], refs: a.refs || [], steps: stepsOf[f.path] || [], changes });
   });
+  files.forEach((f) => { if (f.oldPath && f.similarity != null) f.movedFrom = f.oldPath; });
+  if (story) {
+    const byFile = {}; story.steps.forEach((st) => (st.files || []).forEach((p) => { (byFile[p] = byFile[p] || []).push(st); }));
+    files.forEach((f) => {
+      const sts = byFile[f.path] || [], roles = sts.map((st) => st.role).filter(Boolean).sort((a, b) => ROLES.indexOf(a) - ROLES.indexOf(b));
+      if (roles.length) f.role = roles[0];
+      for (const st of sts) {
+        const g = st.group; if (!g) continue;
+        const differ = g.differs.find((x) => x.file === f.path);
+        if (differ) f.differs = differ.how || 'Differs from the others.';
+        if (f.role !== 'repeated' || g.read.includes(f.path) || differ || !g.members.some((x) => x.files.includes(f.path))) continue;
+        const sg = (sk.groups || []).find((x) => x.files.includes(f.path)), match = sg && g.read.find((r) => sg.files.includes(r) && ((sg.shares || {})[f.path] || {})[r] >= GROUP_MATCH);
+        f.sameAs = match || g.read[0]; if (match) f.dim = true;
+      }
+    });
+  }
   // With a story, review upstream to downstream: files follow the order of the steps they belong to; unmapped files next, files that are not shown last.
   if (story) {
     const pos = {}; story.steps.forEach((st, i) => { pos[String(st.id)] = (st.files || []).reduce((m, p, k) => { m[p] = i + k / 1000; return m; }, {}); });
@@ -260,9 +411,10 @@ function merge() {
     }
   });
   Object.values(ents).forEach((e) => { if (e.file && !sk.files.some((f) => f.path === e.file)) delete e.file; });
-  const data = { pr: Object.assign({}, sk.pr, an.pr || {}), entities: ents, files, systems, story, glossary };
+  const data = { pr: Object.assign({}, sk.pr, prOver), entities: ents, files, systems, story, glossary };
+  if (work) data.work = work; if (example) data.example = example; if (notInPr) data.notInPr = notInPr; if (ticketVsCode) data.ticketVsCode = ticketVsCode;
   writeJSON(P('data.json'), data);
-  return { data, warn };
+  return { data, warn, notes };
 }
 
 
@@ -270,6 +422,10 @@ function merge() {
 // <session>/brief/INDEX.md (short: the story, one line per file, the term list), story.md, glossary.md, files/NN-name.md (one per changed file).
 // Written by `build` from data.json with no AI involved. Read INDEX.md first, then only the one page a question needs.
 const briefName = (i, p) => String(i + 1).padStart(2, '0') + '-' + path.basename(p).replace(/[^\w.-]/g, '_') + '.md';
+function exampleBasis(e) {
+  if (e.unchanged) return 'this workflow already exists and should behave the same';
+  return e.source === 'scenario' ? 'from a ticket scenario' : e.source === 'test' ? 'from the PR\'s tests' : e.source === 'constructed' ? 'constructed, not run' : 'source not stated';
+}
 function writeBrief(data) {
   const dir = P('brief'), fdir = path.join(dir, 'files');
   fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(fdir, { recursive: true });
@@ -300,9 +456,13 @@ function writeBrief(data) {
     fs.writeFileSync(path.join(fdir, briefName(i, f.path)), text);
   });
   if (story) {
-    const L = ['# The story of this PR', ''];
+    const L = ['# The walkthrough of this PR', ''];
+    if (data.example) { const e = data.example; L.push('## The example: ' + one(e.title) + ' (' + exampleBasis(e) + ')', '', one(e.setup)); (e.scenario || []).forEach((x) => L.push('- ' + one(x.line) + ' -> ' + (x.owner === 'here' ? 'this PR' : x.owner || 'nobody found') + (x.note ? ' (' + one(x.note) + ')' : ''))); (e.extras || []).forEach((x) => L.push('- Also: ' + one(x.title) + (x.reaches ? ' reaches ' + one(x.reaches) : ''))); (e.unreached || []).forEach((x) => L.push('- Not reached by any example: ' + one(x))); L.push(''); }
     story.steps.forEach((st, i) => {
-      L.push('## ' + (i + 1) + '. ' + st.label + ' (' + sysName(st.system) + ')', '', one(st.short));
+      L.push('## ' + (i + 1) + '. ' + st.label + ' (' + sysName(st.system) + ')' + (st.role ? ' [' + st.role + ']' : ''), '', one(st.short));
+      if (st.why) L.push('- Why: ' + one(st.why));
+      if (st.example) L.push('- In the example: before: ' + one(st.example.before) + ' | after: ' + one(st.example.after));
+      if (st.group) { const g = st.group; L.push('- Same change in several files: read ' + g.read.join(', ') + (g.members.length ? '; the same change is in ' + g.members.map((x) => x.name || x.files.join(', ')).join(', ') : '') + (g.note ? '. ' + one(g.note) : '')); g.differs.forEach((x) => L.push('- Differs: ' + x.file + ': ' + one(x.how))); }
       if (st.from) L.push('- Comes from: ' + one(st.from)); if (st.to) L.push('- Leads to: ' + one(st.to)); if (st.watch) L.push('- Watch for: ' + one(st.watch));
       L.push('- Files: ' + ((st.files || []).length ? st.files.map((p) => { const j = files.findIndex((f) => f.path === p); return p + (j >= 0 ? ' (files/' + briefName(j, p) + ')' : ''); }).join(', ') : 'none (not changed in this PR)'), '');
       const hd = (story.handoffs || []).find((x) => String(x.after) === String(st.id));
@@ -310,21 +470,87 @@ function writeBrief(data) {
     });
     fs.writeFileSync(path.join(dir, 'story.md'), L.join('\n'));
   }
+  const hasTicketPage = !!((data.notInPr && data.notInPr.length) || data.ticketVsCode);
+  if (hasTicketPage) {
+    const L = ['# Not in this PR, and what the ticket says against what the code does', ''];
+    if (data.notInPr) { L.push('## Not in this PR', ''); data.notInPr.forEach((x) => L.push('- ' + one(x.what) + (x.where ? ' -> ' + one(x.where) : '') + (x.source ? ' (' + x.source + ')' : '') + (x.note ? ': ' + one(x.note) : ''))); L.push(''); }
+    if (data.ticketVsCode) {
+      const t = data.ticketVsCode, order = ['differently', 'not-in-pr', 'not-in-ticket', 'as-written'];
+      L.push('## ' + (t.basis === 'pr-description' ? 'PR description says / code does (no ticket was read)' : 'Ticket says / code does' + (t.ticket ? ' (' + t.ticket + ')' : '')), '');
+      t.items.slice().sort((a, b) => order.indexOf(a.result) - order.indexOf(b.result)).forEach((x) => L.push('- [' + (x.result || '?') + '] ' + one(x.requirement) + (x.note ? ': ' + one(x.note) : '') + ((x.files || []).length ? ' (' + x.files.join(', ') + ')' : '')));
+      if (t.unchecked.length) { L.push('', 'Could not be checked:'); t.unchecked.forEach((x) => L.push('- ' + one(x))); }
+      L.push('');
+    }
+    fs.writeFileSync(path.join(dir, 'ticket.md'), L.join('\n'));
+  }
   const terms = Object.keys(glossary || {});
   if (terms.length) fs.writeFileSync(path.join(dir, 'glossary.md'), ['# Terms used in this review', ''].concat(terms.map((k) => { const g = glossary[k]; return '- **' + (g.term || k) + '**' + (g.kind ? ' (' + g.kind + ')' : '') + ': ' + one(g.short) + (g.detail ? ' ' + one(g.detail) : ''); })).join('\n') + '\n');
   const I = ['# ' + (pr.number ? 'PR #' + pr.number + ': ' : '') + (pr.title || 'Changes on this branch'), '', pr.base + ' … ' + (pr.head || 'HEAD') + ' @ ' + String(pr.sha || '').slice(0, 7)];
   if (pr.summary) I.push('', one(pr.summary));
+  if (pr.point && pr.point.length) I.push('', '## The point', '', ...pr.point.map((x) => '- ' + one(x)));
+  if (data.work) {
+    const w = data.work;
+    I.push('', '## Bigger picture' + (w.title ? ': ' + one(w.title) : ''), '', w.steps.map((st, k) => (st.here ? '[' + (k + 1) + ' ' + one(st.label) + ' (' + (st.ticket || 'this PR') + ') - THIS PR]' : (k + 1) + ' ' + one(st.label) + (st.ticket ? ' (' + st.ticket + (st.status ? ', ' + st.status : '') + ')' : ' (no ticket)')) + (st.outside ? ' [from other work]' : '') + (st.corrected ? ' [corrected by reviewer]' : '')).join(' · '));
+    if (w.asOf) I.push('', 'As of ' + w.asOf + '. Sources are in `rcc work`; a step marked "not found" has no ticket.');
+  }
+  if (data.example) { const e = data.example; I.push('', '## Follow this example (' + exampleBasis(e) + ')', '', one(e.title) + (e.coreCount ? ' - passes through ' + e.coveredCore + ' of ' + e.coreCount + ' core steps' : '') + ' (details: story.md)'); }
   if (story) { I.push('', '## Story (details: story.md)'); story.steps.forEach((st, i) => I.push((i + 1) + '. [' + sysName(st.system) + '] ' + st.label + ' – ' + clip(st.short, 110))); I.push(''); (story.handoffs || []).forEach((hd) => I.push('- Handoff after step ' + stepNo(hd.after) + ': ' + hd.label)); }
   I.push('', '## Files, in review order (page numbers match the page: #/file/N)', '', '| # | File | Step | +/− | Flags | What changed | Notes |', '|---|---|---|---|---|---|---|');
   files.forEach((f, i) => I.push('| ' + (i + 1) + ' | ' + f.path + ' | ' + ((f.steps || []).map(stepNo).join(',') || '–') + ' | +' + (f.adds || 0) + ' −' + (f.dels || 0) + ' | ' + ((f.changes || []).filter((c) => c.level === 'attention').length || '') + ' | ' + clip(f.summary, 90).replace(/\|/g, '/') + ' | files/' + briefName(i, f.path) + ' |'));
   if (terms.length) I.push('', '## Terms (definitions: glossary.md)', '', terms.map((k) => (glossary[k].term || k)).join(', '));
+  if (hasTicketPage) I.push('', '## Not in this PR, and ticket versus code (details: ticket.md)');
   I.push('', '## How to use these notes', '', '- A question about a file or line: open that file\'s page under files/. Do not read the others.', '- A question about how the pieces fit: story.md. About a word: glossary.md.', '- Something not covered here: read the real code with git. These notes are conclusions, not source.', '- The reviewer\'s ticket chain is in `rcc tickets`; the PR conversation is `rcc comments`.');
   fs.writeFileSync(path.join(dir, 'INDEX.md'), I.join('\n') + '\n');
   return { index: I.join('\n').length, total: Object.values(sizes).reduce((a, b) => a + b, 0) + I.join('\n').length };
 }
 
+// Start Claude Code for a review with a leaner setup: a one-hour prompt cache, tools a review never uses switched off,
+// and the analyst helper (agents/analyst.md) available for step 3 of SKILL.md. Run by the reviewer in a terminal, not by Claude.
+function launchCmd(args) {
+  const dry = args.includes('--print');
+  const pass = args.filter((x) => x !== '--print');
+  const agentFile = path.join(path.dirname(fileURLToPath(import.meta.url)), 'agents', 'analyst.md');
+  const agents = fs.existsSync(agentFile) ? JSON.stringify({ 'rcc-analyst': {
+    description: 'Traces callers and usages for a batch of changed files in a code review and writes them to a part file. Use for step 3 of the review-code-in-context skill; give it the session folder, the files, and a part number.',
+    prompt: fs.readFileSync(agentFile, 'utf8'), tools: ['Read', 'Bash'], model: process.env.RCC_ANALYST_MODEL || 'sonnet' } }) : null;
+  const off = (process.env.RCC_DISALLOW || 'NotebookEdit,CronCreate,CronDelete,CronList,EnterWorktree,ExitWorktree,DesignSync,PushNotification').split(',').filter(Boolean);
+  const argv = ['--disallowedTools', ...off].concat(agents ? ['--agents', agents] : [], ['--', pass.length ? '/review-code-in-context ' + pass.join(' ') : '/review-code-in-context']);
+  const env = { ...process.env, CLAUDE_CODE_PROMPT_CACHE_TTL: process.env.CLAUDE_CODE_PROMPT_CACHE_TTL || '1h' };
+  if (dry) return console.log(['CLAUDE_CODE_PROMPT_CACHE_TTL=' + env.CLAUDE_CODE_PROMPT_CACHE_TTL, 'claude'].concat(argv.map((a) => (/^[\w.,/:=@-]+$/.test(a) ? a : JSON.stringify(a.length > 60 ? a.slice(0, 57) + '...' : a)))).join(' '));
+  const r = spawn('claude', argv, { stdio: 'inherit', env });
+  r.on('error', (e) => die('could not start claude: ' + e.message));
+  r.on('exit', (c) => process.exit(c || 0));
+}
+
+// Part files: a helper (the analyst sub-agent) writes {entities, files} fragments to <session>/parts/*.json
+// so the main conversation never has to read or re-type them. Fold them into annotations.json, then archive them.
+function absorbParts() {
+  const dir = P('parts');
+  const names = fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => n.endsWith('.json')).sort() : [];
+  if (!names.length) return [];
+  const an = readJSON(P('annotations.json'), {});
+  an.entities = an.entities || {}; an.files = an.files || {};
+  const notes = [];
+  fs.mkdirSync(path.join(dir, 'done'), { recursive: true });
+  for (const n of names) {
+    const part = attempt(() => JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')), null);
+    if (!part || typeof part !== 'object') { notes.push('parts/' + n + ' is not valid JSON; left in place'); continue; }
+    Object.entries(part.entities || {}).forEach(([id, e]) => { if (id in an.entities) notes.push('entity id "' + id + '" in parts/' + n + ' replaced an earlier one; ids must be unique across parts'); an.entities[id] = e; });
+    Object.entries(part.files || {}).forEach(([p, f]) => { if (p in an.files) notes.push('file ' + p + ' in parts/' + n + ' replaced an earlier analysis of it'); an.files[p] = f; });
+    ['pr', 'systems', 'story', 'glossary'].forEach((k) => { if (part[k] && !an[k]) an[k] = part[k]; });
+    fs.renameSync(path.join(dir, n), path.join(dir, 'done', n));
+  }
+  if (!an.version) an.version = ANNOTATION_VERSION;
+  fs.writeFileSync(P('annotations.json'), JSON.stringify(an, null, 2));
+  return ['merged ' + names.length + ' part file(s) from ' + dir + ' into annotations.json'].concat(notes);
+}
+
 async function build() {
-  const { data, warn } = merge();
+  const absorbed = absorbParts();
+  absorbed.forEach((l) => console.log(l));
+  const { data, warn, notes } = merge();
+  notes.forEach((l) => console.log(l));
+  saveWorkMap(data.work);
   touchMeta({ analysed: true, files: data.files.length });
   const bf = writeBrief(data);
   console.log('Built ' + P('data.json') + ': ' + data.files.length + ' files, ' + Object.keys(data.entities).length + ' entities.');
@@ -505,6 +731,98 @@ function ticketsCmd(sub, keys) {
   if (rel.length) console.log('\nOther review sessions that share a ticket with this one:\n' + rel.map((r) => ' - ' + r.id + ' (' + r.label + ', shares ' + r.shared.join(', ') + ')').join('\n'));
 }
 
+// ---- The bigger picture: the tickets around the one under review, fetched once into the shared tickets folder, and a saved map reused ----
+//   rcc work <KEY> [--refresh]   fetch the ticket, its parents, the siblings under each parent and one hop of linked tickets, then print them and any saved map
+//   rcc work save <KEY>          the same, from a JSON array of tickets on stdin (for trackers read some other way)
+// The map itself (the steps) is written by `build` from annotations.json to <home>/work/<TOP>/map.json, TOP being the topmost parent.
+const workDir = (top) => path.join(HOME_DIR, 'work', String(top).replace(/[^A-Za-z0-9_.-]/g, '_'));
+function writeWorkTicket(t) {
+  const d = ticketDir(t.key); fs.mkdirSync(path.join(d, 'files'), { recursive: true });
+  const file = path.join(d, 'ticket.json'), old = readJSON(file, {}), light = t.light || (!('description' in t) && !('comments' in t));
+  const merged = Object.assign({ type: 'Ticket', status: '', url: '', description: '', parent: null, comments: [], attachments: [] }, old, t, { key: t.key, fetchedAt: Date.now() });
+  if (light) { merged.description = old.description || ''; merged.comments = old.comments || []; merged.attachments = old.attachments || []; }
+  merged.comments = (merged.comments || []).map((c) => ({ author: c.author || 'unknown', at: c.at || new Date().toISOString(), body: String(c.body || '') }));
+  delete merged.light;
+  writeJSON(file, merged);
+}
+async function workFetch(key, baseUrl, email, tok) {
+  const auth = 'Basic ' + Buffer.from(email + ':' + tok).toString('base64'), FIELDS = 'summary,status,issuetype,parent,updated,issuelinks';
+  const get = async (route, what, soft) => {
+    let r; try { r = await fetch(baseUrl + route, { headers: { authorization: auth, accept: 'application/json' } }); } catch (e) { die('could not reach Jira at ' + baseUrl + ' (' + ((e.cause && e.cause.code) || e.message) + '). Check JIRA_BASE_URL.'); }
+    if (!r.ok) { if (soft) return null; die('Jira answered ' + r.status + ' for ' + what + '. Check the key and the three JIRA_ variables.'); }
+    try { return await r.json(); } catch { if (soft) return null; die('Jira did not answer with JSON for ' + what + '. Check JIRA_BASE_URL and that the token is valid.'); }
+  };
+  const toTicket = (j, full) => {
+    const f = j.fields || {};
+    const t = { key: j.key, type: (f.issuetype && f.issuetype.name) || '', summary: f.summary || '', status: (f.status && f.status.name) || '', url: baseUrl + '/browse/' + j.key, parent: (f.parent && f.parent.key) || null, updated: f.updated || '',
+      links: (f.issuelinks || []).map((l) => { const o = l.outwardIssue || l.inwardIssue; return o ? { type: (l.outwardIssue ? l.type && l.type.outward : l.type && l.type.inward) || (l.type && l.type.name) || 'relates to', key: o.key } : null; }).filter(Boolean) };
+    if (full) { t.description = adf(f.description).trim(); t.comments = ((f.comment && f.comment.comments) || []).map((c) => ({ author: (c.author && c.author.displayName) || '', at: c.created, body: adf(c.body).trim() })); } else t.light = true;
+    return t;
+  };
+  const got = new Map();
+  const full = async (k, soft) => { const j = await get('/rest/api/3/issue/' + encodeURIComponent(k) + '?fields=' + FIELDS + ',description,comment', k, soft); if (!j) return null; const t = toTicket(j, true); got.set(t.key, t); return t; };
+  const unread = [];
+  const chain = [];
+  for (let k = key; k && chain.length < 6;) { const t = await full(k); chain.unshift(t); k = t.parent; }
+  for (const parent of chain.map((t) => t.parent).filter(Boolean)) {
+    const j = await get('/rest/api/3/search/jql?jql=' + encodeURIComponent('parent = ' + parent) + '&fields=' + FIELDS + '&maxResults=100', 'the tickets under ' + parent);
+    (j.issues || []).forEach((i) => { if (!got.has(i.key)) got.set(i.key, toTicket(i, false)); });
+  }
+  for (const l of chain[chain.length - 1].links) if (!got.has(l.key) && !(await full(l.key, true))) unread.push(l.key);
+  unread.forEach((k) => console.log('could not read linked ticket ' + k + ' (restricted or deleted); left out.'));
+  return [...got.values()]; // nothing is written until every call has succeeded
+}
+function printWork(key, refresh) {
+  const root = path.join(HOME_DIR, 'tickets'), all = new Map();
+  (fs.existsSync(root) ? fs.readdirSync(root) : []).forEach((d) => { const t = readJSON(path.join(root, d, 'ticket.json'), null); if (t && t.key) all.set(t.key, t); });
+  const chain = []; for (let k = key; k && all.has(k) && chain.length < 6;) { chain.unshift(all.get(k)); k = all.get(k).parent; }
+  if (!chain.length) die('no saved ticket ' + key + '.');
+  const top = chain[0].key, inChain = new Set(chain.map((t) => t.key)), parents = new Set(chain.map((t) => t.parent).filter(Boolean));
+  const siblings = [...all.values()].filter((t) => !inChain.has(t.key) && t.parent && parents.has(t.parent)).sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true }));
+  const known = new Set([...inChain, ...siblings.map((t) => t.key)]);
+  const reviewed = chain[chain.length - 1];
+  const linked = (reviewed.links || []).map((l) => all.get(l.key)).filter((t) => t && !known.has(t.key));
+  touchMeta({ tickets: chain.map((t) => t.key) });
+  console.log('Bigger picture around ' + key + ' (top: ' + top + '). Use the top as work.key in annotations.json.');
+  const line = (t, tag) => console.log([t.key, t.type || 'Ticket', t.status || '?', t.parent || '-', (t.links || []).map((l) => l.type + ' ' + l.key).join(', ') || '-', t.summary].join(' | ') + (tag ? ' (' + tag + ')' : ''));
+  chain.forEach((t) => line(t, t.key === key ? 'this ticket' : ''));
+  siblings.forEach((t) => line(t, ''));
+  linked.forEach((t) => line(t, 'from other work'));
+  const file = path.join(workDir(top), 'map.json'), map = readJSON(file, null);
+  if (!map) return console.log('\nNo saved map.');
+  if (refresh) {
+    let n = 0; (map.steps || []).forEach((st) => { const t = st.ticket && all.get(st.ticket); if (t) { st.status = t.status; st.updated = t.updated || st.updated; n++; } });
+    map.refreshedAt = new Date().toISOString(); writeJSON(file, map); console.log('\nRefreshed the status of ' + n + ' saved step(s); labels are untouched.');
+  }
+  console.log('\nSaved map from ' + (map.asOf || new Date(fs.statSync(file).mtimeMs).toISOString().slice(0, 10)) + ', ' + (map.steps || []).length + ' steps' + (refresh ? '' : ' (add --refresh to update statuses)') + ':');
+  (map.steps || []).forEach((st, i) => console.log('  ' + (i + 1) + '. ' + st.label + ' [' + (st.ticket ? st.ticket + ' ' + (st.status || '?') : 'no ticket') + '] (' + (st.source || 'no source') + ')' + (st.outside ? ' from other work' : '') + (st.corrected ? ' corrected by reviewer' : '')));
+}
+async function workCmd(args) {
+  const refresh = args.includes('--refresh'), a = args.filter((x) => x !== '--refresh');
+  if (a[0] === 'save') {
+    const key = a[1] || die('usage: work save <KEY>  (a JSON array of tickets on stdin)');
+    let list; try { list = JSON.parse(fs.readFileSync(0, 'utf8')); } catch { die('work save: stdin is not valid JSON'); }
+    if (!Array.isArray(list) || list.some((t) => !t || !t.key || !t.summary)) die('work save: expected a JSON array of tickets, each with at least "key" and "summary"');
+    list.forEach(writeWorkTicket);
+    return printWork(key, refresh);
+  }
+  const key = a[0] || die('usage: work <KEY> [--refresh]  |  work save <KEY>');
+  const baseUrl = (process.env.JIRA_BASE_URL || '').replace(/\/$/, ''), email = process.env.JIRA_EMAIL, tok = process.env.JIRA_API_TOKEN;
+  if (!baseUrl || !email || !tok) {
+    console.log('NO_JIRA_ENV: JIRA_BASE_URL, JIRA_EMAIL and JIRA_API_TOKEN are not all set in this shell, so this command cannot read Jira itself.\nRead the tickets some other way (an MCP server or a signed-in CLI): the ticket, its parents, the siblings under each parent and the tickets linked to it. Then pipe them in as a JSON array with: work save ' + key + '\nEach ticket needs "key" and "summary"; "type", "status", "parent", "updated" and "links" ([{ "type": "blocks", "key": "ORG-9" }]) are used too.');
+    return;
+  }
+  (await workFetch(key, baseUrl, email, tok)).forEach(writeWorkTicket);
+  printWork(key, refresh);
+}
+function saveWorkMap(work) {
+  if (!work || !work.key) return;
+  const dir = workDir(work.key), file = path.join(dir, 'map.json');
+  fs.mkdirSync(dir, { recursive: true });
+  if (fs.existsSync(file)) fs.copyFileSync(file, path.join(dir, 'map.prev.json'));
+  writeJSON(file, { key: work.key, title: work.title || '', asOf: work.asOf || null, steps: (work.steps || []).map(({ here, ...st }) => st) });
+}
+
 function excerpt(data, a) {
   const f = data.files.find((x) => x.path === a.path);
   if (!f || !f.lines.length) return '';
@@ -679,7 +997,7 @@ async function resumeCmd(idArg, open) {
   if (sha && m.sha && sha !== m.sha) console.log('WARNING: the branch has moved since this session started (' + m.sha.slice(0, 7) + ' -> ' + sha.slice(0, 7) + '). The review still shows the old commit. Start a new session to review the new commits.');
   if (!fs.existsSync(P('annotations.json'))) return console.log('The analysis was not finished. Read ' + P('skeleton.json') + ' (or run skeleton again for a fresh session), write ' + P('annotations.json') + ', then run build and start.');
   const av = readJSON(P('annotations.json'), {}).version || 0;
-  if (av < ANNOTATION_VERSION) console.log('WARNING: annotations.json is ' + (av ? 'version ' + av : 'unversioned') + ' but the skill now expects ' + ANNOTATION_VERSION + '. Run build to see what the newer rules ask for, fix annotations.json, and add "version": ' + ANNOTATION_VERSION + '.');
+  if (av < ANNOTATION_MIN) console.log('WARNING: annotations.json is ' + (av ? 'version ' + av : 'unversioned') + ' but the skill now expects at least ' + ANNOTATION_MIN + '. Run build to see what the newer rules ask for, fix annotations.json, and add "version": ' + ANNOTATION_VERSION + '.');
   if (!fs.existsSync(P('data.json'))) await build();
   await start(open);
   const st = readJSON(P('state.json'), {});
@@ -708,9 +1026,10 @@ function configCmd(sub, key, value) {
 }
 
 const [cmd, ...rest] = ARGV;
-if (['build', 'start', 'serve', 'wait', 'reply', 'status', 'stop', 'comments', 'jira', 'tickets', 'history'].includes(cmd)) currentSession();
+if (['build', 'start', 'serve', 'wait', 'reply', 'status', 'stop', 'comments', 'jira', 'tickets', 'history', 'work'].includes(cmd)) currentSession();
 
-if (cmd === 'skeleton') skeleton(rest.filter((x) => x !== '--force-base')[0]);
+if (cmd === 'launch') launchCmd(rest);
+else if (cmd === 'skeleton') skeleton(rest.filter((x) => x !== '--force-base')[0]);
 else if (cmd === 'build') await build();
 else if (cmd === 'brief') { const d = readJSON(P('data.json'), null) || die('no data.json. Run: build'); const bf = writeBrief(d); console.log('Wrote ' + P('brief') + '/INDEX.md (~' + Math.round(bf.index / 4) + ' tokens) and one page per file.'); }
 else if (cmd === 'start') await start(!rest.includes('--no-open'));
@@ -722,8 +1041,9 @@ else if (cmd === 'history') historyCmd();
 else if (cmd === 'comments') await commentsCmd();
 else if (cmd === 'jira') await jiraCmd(rest[0]);
 else if (cmd === 'tickets') ticketsCmd(rest[0], rest.slice(1));
+else if (cmd === 'work') await workCmd(rest);
 else if (cmd === 'resume') await resumeCmd(rest.filter((x) => x !== '--no-open')[0], !rest.includes('--no-open'));
 else if (cmd === 'config') configCmd(rest[0], rest[1], rest.slice(2).join(' '));
 else if (cmd === 'status') { const i = serverInfo(); console.log(i ? 'running at http://127.0.0.1:' + i.port + '/' : 'not running'); }
 else if (cmd === 'stop') { const i = serverInfo(); if (i) await attempt(() => api(i, 'POST', '/api/stop'), null); console.log('stopped'); }
-else die('commands: skeleton [base] | build | start [--no-open] | wait [seconds] | reply <id> | comments | jira <KEY> | tickets [set <keys...> | path <KEY> | save <KEY>] | sessions | resume [id] | config get|set <key> <value> | status | stop   (add --session <id> to target one session)');
+else die('commands: skeleton [base] | build | start [--no-open] | wait [seconds] | reply <id> | comments | jira <KEY> | work <KEY> [--refresh] | work save <KEY> | tickets [set <keys...> | path <KEY> | save <KEY>] | sessions | resume [id] | config get|set <key> <value> | status | stop   (add --session <id> to target one session)');

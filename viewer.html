@@ -167,6 +167,41 @@ td a.file{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
 .snum{flex:none;width:22px;height:22px;border-radius:50%;background:var(--lc);color:#fff;font-weight:800;font-size:12px;display:inline-flex;align-items:center;justify-content:center}
 .sstep.here .snum{background:#fff;color:#1B1F24}
 .schg{font-size:11px;opacity:.8}
+.orient{display:flex;flex-direction:column;gap:10px}
+.point{padding:12px 16px;border:1px solid var(--line);border-left:4px solid var(--strong);border-radius:10px;background:var(--panel)}
+.point p{margin:2px 0}
+.bigpic{display:flex;flex-direction:column;gap:6px}
+.bsteps{display:flex;flex-wrap:wrap;gap:8px;align-items:stretch}
+.bstep{display:inline-flex;align-items:center;gap:8px;padding:6px 10px;border:1px solid var(--edge);border-radius:8px;background:var(--bg);color:var(--ink);font:inherit;font-size:13px;cursor:pointer;text-align:left;--lc:#4b5563}
+.bstep small{font-size:12px;opacity:.8}
+.bstep.here{background:var(--strong);border-color:var(--strong);color:var(--on-strong)}
+.bstep.here .snum{background:#fff;color:#1B1F24}
+.bstep.outside{border-style:dashed}
+.bstep.none{border-style:dotted}
+.bstep.sel,.follow.sel{outline:3px solid var(--ink);outline-offset:1px}
+.follow{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:8px 12px;border:1px solid var(--edge);border-radius:10px;background:var(--bg);color:var(--ink);font:inherit;cursor:pointer;text-align:left}
+.follow b{font-size:12px;letter-spacing:.06em;text-transform:uppercase}
+.sstep.core{border-width:2px}
+.sstep.haswhy{flex-wrap:wrap;max-width:360px;align-items:flex-start}
+.sstep .why{flex-basis:100%;font-size:12px;line-height:17px;opacity:.85;font-weight:400;text-align:left}
+.sstep .role{font-size:10px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;opacity:.75}
+.sstep.repeated,.sstep.plumbing,.sstep.tests{opacity:.9}
+.rolebar{display:inline-flex;align-items:center;padding:5px 10px;border:1px dashed var(--edge);border-radius:8px;background:var(--bg);color:var(--ink);font:inherit;font-size:13px;cursor:pointer}
+.rolebar.open{border-style:solid;background:var(--panel)}
+.lists{display:flex;flex-direction:column;gap:6px}
+.notin,.tvc{border:1px solid var(--line);border-radius:10px;background:var(--bg)}
+.lhead{display:flex;gap:10px;align-items:baseline;width:100%;padding:8px 12px;border:0;background:transparent;color:var(--ink);font:inherit;cursor:pointer;text-align:left}
+.litem,.tvcrow{display:flex;gap:10px;padding:6px 12px;border-top:1px solid var(--line);font-size:14px}
+.litem{flex-direction:column;gap:2px}
+.tvcrow .res{flex:none;width:190px;font-size:12px;letter-spacing:.04em;text-transform:uppercase}
+.notin>.sub,.tvc>.sub,.tvc>ul{margin:0;padding:6px 12px 8px 28px}
+.chip.core{border-width:2px;font-weight:600}
+.chip.dim{opacity:.55}
+.chip.small{min-height:20px;padding:0 6px;font-size:11px;margin-left:8px;text-transform:uppercase;letter-spacing:.05em}
+.chip.copy{opacity:.7;border-style:dashed}
+tr.dim td{opacity:.62}
+.filebanner{padding:8px 12px;border:1px solid var(--line);border-left:4px solid var(--edge);border-radius:8px;background:var(--panel);font-size:14px}
+.filewhy{font-size:14px;padding:4px 2px}
 .shand{display:flex;gap:10px;align-items:center;flex-wrap:wrap;width:100%;padding:8px 12px 8px 136px;background:var(--panel);border:0;border-bottom:1px solid var(--line);color:var(--ink);font:inherit;font-size:13px;text-align:left;cursor:pointer}
 .shand.sel{outline:3px solid var(--ink);outline-offset:-3px}
 .pill{background:var(--strong);color:var(--on-strong);font-weight:700;font-size:11px;letter-spacing:.04em;padding:3px 10px;border-radius:999px;white-space:nowrap}
@@ -208,6 +243,7 @@ td a.file{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
   var TICKETS = [], dataVersion = LIVE && LIVE.version, reloading = false;
   var curPath = '', RESTORE = null, lastOpen = null, needRedraw = null, openStepKey = null;
   var STORY = R.story || null, SYSTEMS = R.systems || [], GLOSS = R.glossary || {}, termRe = null, termMap = {}, storySel = null, termPop = null;
+  var WORK = R.work || null, EXAMPLE = R.example || null, NOTIN = R.notInPr || null, TVC = R.ticketVsCode || null, orientSel = null;
   var LANE_COLORS = ['#4b5563', '#0e7490', '#7c3aed', '#b45309', '#be185d', '#15803d'];
   var view = null, openRefresh = null, summaryDraft = '', verdict = 'COMMENT', offline = false, paused = false, pausedReason = '', active = false, idleShown = false, pausedShown = false;
 
@@ -585,18 +621,19 @@ td a.file{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
     return 0;
   }
   function typing() { var t = over.querySelectorAll('textarea'); for (var i = 0; i < t.length; i++) if (t[i].value.trim()) return true; return false; }
+  function storySig() { return JSON.stringify([STORY, SYSTEMS, GLOSS, WORK, EXAMPLE, NOTIN, TVC, pr.point]); }
   function reloadData() {
     if (reloading) return Promise.resolve();
     reloading = true;
     return api('data').then(function (r) {
       var oldFiles = files, oldIdx = fileIndex(curPath), onMap = location.hash === '#/map';
-      var oldSig = oldIdx >= 0 ? sigOf(oldFiles[oldIdx]) : '', oldAll = JSON.stringify(oldFiles), oldStory = JSON.stringify([STORY, SYSTEMS, GLOSS]);
+      var oldSig = oldIdx >= 0 ? sigOf(oldFiles[oldIdx]) : '', oldAll = JSON.stringify(oldFiles), oldStory = storySig();
       files = r.data.files; ents = r.data.entities || {}; pr = r.data.pr || {}; dataVersion = r.version;
-      STORY = r.data.story || null; SYSTEMS = r.data.systems || []; GLOSS = r.data.glossary || {}; buildTermRe();
+      STORY = r.data.story || null; SYSTEMS = r.data.systems || []; GLOSS = r.data.glossary || {}; WORK = r.data.work || null; EXAMPLE = r.data.example || null; NOTIN = r.data.notInPr || null; TVC = r.data.ticketVsCode || null; buildTermRe();
       loadTickets();
       var idx = fileIndex(curPath), gone = !onMap && idx < 0;
       if (gone) idx = nearest(oldFiles, oldIdx);
-      var unchanged = oldStory === JSON.stringify([STORY, SYSTEMS, GLOSS]) && pathsOf(oldFiles) === pathsOf(files) && (onMap ? oldAll === JSON.stringify(files) : idx >= 0 && oldSig === sigOf(files[idx]));
+      var unchanged = oldStory === storySig() && pathsOf(oldFiles) === pathsOf(files) && (onMap ? oldAll === JSON.stringify(files) : idx >= 0 && oldSig === sigOf(files[idx]));
       if (unchanged) { renderTabs(); return; }
       if (typing()) { needRedraw = { idx: idx, gone: gone, onMap: onMap }; toast('A newer analysis is ready. It shows when you close this panel; your text is kept.'); return; }
       redraw(idx, gone, onMap);
@@ -875,12 +912,38 @@ td a.file{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
     var kids = [h('div', { class: 'sub', text: tag }), h('h3', { text: st ? 'Step ' + stepNo(st.id) + ': ' + st.label : 'Handoff: ' + hd.label })];
     if (hd && hd.via) kids.push(srow('Done by', inline(h('span'), hd.via)));
     if (d.short) kids.push(srow('In short', inline(h('span'), d.short)));
+    if (st && st.why) kids.push(srow('Why it\'s shaped this way', inline(h('span'), st.why)));
+    if (st && st.example && (st.example.before || st.example.after)) kids.push(srow('In the example', inline(h('span'), (st.example.before ? 'Before: ' + st.example.before : '') + (st.example.after ? (st.example.before ? ' → ' : '') + 'After: ' + st.example.after : ''))));
+    if (st && st.group) {
+      var g = st.group;
+      kids.push(srow('Same change in several files', h('div', null, [h('div', { text: 'Read ' + g.read.map(base).join(', ') + (g.members.length ? '. The same change is also in: ' + g.members.map(function (m) { return m.name || m.files.map(base).join(', '); }).join(', ') + '.' : '.') + (g.note ? ' ' + g.note : '') })].concat(g.differs.map(function (x) { return h('div', { text: base(x.file) + ' differs: ' + x.how }); })))));
+      var copies = []; g.members.forEach(function (m) { m.files.forEach(function (pth) { if (g.read.indexOf(pth) < 0 && !g.differs.some(function (x) { return x.file === pth; }) && copies.indexOf(pth) < 0 && fileIndex(pth) >= 0 && files[fileIndex(pth)].role !== 'core') copies.push(pth); }); });
+      if (copies.length) kids.push(srow('', h('button', { class: 'btn small markcopies', type: 'button', text: 'Mark the ' + copies.length + ' cop' + (copies.length === 1 ? 'y' : 'ies') + ' reviewed', onclick: function () {
+        copies.forEach(function (pth) { S.reviewed[pth] = true; api('reviewed', { path: pth, value: true }).catch(function () {}); });
+        Array.prototype.forEach.call(document.querySelectorAll('input[type=checkbox]'), function (bx) { var l = bx.getAttribute('aria-label') || ''; if (l.indexOf('Reviewed: ') === 0 && copies.indexOf(l.slice(10)) >= 0) bx.checked = true; });
+        var rc = document.getElementById('rcount'); if (rc) rc.textContent = nDone() + ' of ' + files.length + ' reviewed';
+      } })));
+    }
     if (d.from) kids.push(srow('Comes from', inline(h('span'), d.from)));
     if (d.to) kids.push(srow('Leads to', inline(h('span'), d.to)));
     if (d.watch) kids.push(srow('Watch for', inline(h('span'), d.watch)));
     if (fs.length) kids.push(srow('Files changed', h('div', { class: 'sfiles' }, fs.map(function (i) { var f = files[i]; return h('a', { class: cur && cur.path === f.path ? 'cur' : '', href: '#/file/' + (i + 1), text: base(f.path) + ' (+' + (f.adds || 0) + ' −' + (f.dels || 0) + ')' + (cur && cur.path === f.path ? ' · this file' : '') }); }))));
-    else if (st) kids.push(srow('Files changed', h('span', { class: 'sub', text: 'None. This step is part of the story but no file in this PR changes it.' })));
+    else if (st) kids.push(srow('Files changed', h('span', { class: 'sub', text: 'None. This step is part of the walkthrough but no file in this PR changes it.' })));
     return h('div', { class: 'sdetail', style: '--lc:' + color }, kids);
+  }
+  var ROLE_NAMES = ['core', 'repeated', 'plumbing', 'tests'], roleOpen = {}, listOpen = {};
+  function roleBarText(role, steps) {
+    var seen = {}, idxs = [];
+    steps.forEach(function (st) { filesOfStep(st).forEach(function (i) { if (!seen[i]) { seen[i] = 1; idxs.push(i); } }); });
+    var n = idxs.length, plural = function (k, w) { return k + ' ' + w + (k === 1 ? '' : 's'); };
+    if (role === 'repeated') {
+      var reads = {}, skip = 0, diff = 0;
+      steps.forEach(function (st) { ((st.group && st.group.read) || []).forEach(function (pth) { reads[pth] = 1; }); });
+      idxs.forEach(function (i) { if (files[i].dim) skip++; if (files[i].differs) diff++; });
+      var rd = Object.keys(reads).length || steps.length;
+      return 'Same change × ' + n + ' · read ' + plural(rd, 'file') + (skip ? ', skip ' + skip : '') + (diff ? ', ' + diff + ' differs' : '');
+    }
+    return (role === 'plumbing' ? 'Plumbing' : 'Tests') + ' · ' + plural(steps.length, 'step') + ', ' + plural(n, 'file');
   }
   // cur: the file being viewed (its steps are highlighted), or null on the map page.
   function storyBox(cur, compact) {
@@ -892,11 +955,27 @@ td a.file{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
         var c = laneColor(r.system), sys = sysById(r.system) || { name: r.system }, seen = {}, nf = 0;
         r.steps.forEach(function (st) { filesOfStep(st).forEach(function (i) { if (!seen[i]) { seen[i] = 1; nf++; } }); });
         var row = h('div', { class: 'lsteps' });
-        r.steps.forEach(function (st, i) {
-          if (i) row.appendChild(h('span', { class: 'arrow', 'aria-hidden': 'true', text: '→' }));
+        function stepBtn(st) {
           var here = cur && (cur.steps || []).indexOf(String(st.id)) >= 0, nfile = (st.files || []).length;
           var on = storySel && storySel.kind === 's' && String(storySel.id) === String(st.id);
-          row.appendChild(h('button', { class: 'sstep' + (nfile ? '' : ' ext') + (here ? ' here' : '') + (on ? ' sel' : ''), type: 'button', style: '--lc:' + c, 'aria-pressed': on ? 'true' : 'false', title: st.label, onclick: function () { storySel = on ? null : { kind: 's', id: st.id }; draw(); } }, [h('span', { class: 'snum', text: String(stepNo(st.id)) }), h('span', { text: clip(st.label, 40) }), !compact && nfile ? h('span', { class: 'schg', text: '· ' + nfile + ' file' + (nfile === 1 ? '' : 's') }) : null]));
+          var role = ROLE_NAMES.indexOf(st.role) >= 0 ? st.role : '', showWhy = !compact && role === 'core' && st.why;
+          return h('button', { class: 'sstep' + (nfile ? '' : ' ext') + (here ? ' here' : '') + (on ? ' sel' : '') + (role ? ' ' + role : '') + (showWhy ? ' haswhy' : ''), type: 'button', style: '--lc:' + c, 'aria-pressed': on ? 'true' : 'false', title: st.label + (showWhy ? ': ' + st.why : ''), onclick: function () { storySel = on ? null : { kind: 's', id: st.id }; draw(); } },
+            [h('span', { class: 'snum', text: String(stepNo(st.id)) }), h('span', { text: clip(st.label, 40) }), !compact && role ? h('span', { class: 'role', text: role }) : null, !compact && nfile ? h('span', { class: 'schg', text: '· ' + nfile + ' file' + (nfile === 1 ? '' : 's') }) : null, showWhy ? h('small', { class: 'why', text: clip(st.why, 150) }) : null]);
+        }
+        // On the map, steps that are not core collapse to one line per role (consecutive steps of one role share a line); a click opens them in place.
+        var items = [];
+        r.steps.forEach(function (st) {
+          var role = !compact && ROLE_NAMES.indexOf(st.role) > 0 ? st.role : '', last = items[items.length - 1];
+          if (role && last && last.bar && last.role === role) last.steps.push(st);
+          else if (role) items.push({ bar: true, role: role, steps: [st], key: ri + ':' + role + ':' + st.id });
+          else items.push({ step: st });
+        });
+        items.forEach(function (it, i) {
+          if (i) row.appendChild(h('span', { class: 'arrow', 'aria-hidden': 'true', text: '→' }));
+          if (!it.bar) { row.appendChild(stepBtn(it.step)); return; }
+          var open = !!roleOpen[it.key];
+          row.appendChild(h('button', { class: 'rolebar' + (open ? ' open' : ''), type: 'button', 'aria-expanded': open ? 'true' : 'false', title: it.steps.map(function (x) { return x.label; }).join(' · '), onclick: function () { roleOpen[it.key] = !open; draw(); } }, [h('span', { text: (open ? '▾ ' : '▸ ') + roleBarText(it.role, it.steps) })]));
+          if (open) it.steps.forEach(function (st, k) { if (k) row.appendChild(h('span', { class: 'arrow', 'aria-hidden': 'true', text: '→' })); row.appendChild(stepBtn(st)); });
         });
         lanes.appendChild(h('div', { class: 'lane' }, [h('div', { class: 'lab', style: 'background:' + c }, [h('b', { text: String(sys.name || r.system).toUpperCase() }), h('span', { text: (sys.sub ? sys.sub + (nf ? ' · ' : '') : '') + (nf ? nf + ' file' + (nf === 1 ? '' : 's') : (sys.sub ? '' : 'no files changed')) })]), row]));
         var hd = ri < runs.length - 1 ? handoffAfter(r.steps[r.steps.length - 1]) : null;
@@ -912,30 +991,141 @@ td a.file{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
     draw();
     return box;
   }
+  // ---- Two short lists under the walkthrough: what is not in this PR, and what the ticket says against what the code does ----
+  var RESULT_TEXT = { 'as-written': 'As written', differently: 'Done differently', 'not-in-pr': 'Not in this PR', 'not-in-ticket': 'In the PR, not in the ticket' }, RESULT_ORDER = ['differently', 'not-in-pr', 'not-in-ticket', 'as-written'];
+  function listsBox() {
+    var box = h('div', { class: 'lists' });
+    function head(key, title, hint, open, redraw) { return h('button', { class: 'lhead', type: 'button', 'aria-expanded': open ? 'true' : 'false', onclick: function () { listOpen[key] = !open; redraw(); } }, [h('b', { text: title }), h('span', { class: 'sub', text: hint })]); }
+    function draw() {
+      box.innerHTML = '';
+      if (NOTIN) {
+        var o = !!listOpen.notin;
+        box.appendChild(h('div', { class: 'notin' + (o ? ' open' : '') }, [head('notin', 'Not in this PR (' + NOTIN.length + ')', o ? 'hide' : 'show', o, draw)].concat(o ? NOTIN.map(function (x) {
+          return h('div', { class: 'litem' }, [inline(h('span'), x.what), x.where ? h('span', { class: 'sub', text: ' → ' + x.where }) : null, x.source ? h('span', { class: 'sub', text: ' (' + (SOURCE_TEXT[x.source] || x.source) + ')' }) : null, x.note ? h('div', { class: 'sub', text: x.note }) : null]);
+        }) : [])));
+      }
+      if (TVC) {
+        var t = TVC, o2 = !!listOpen.tvc, byPr = t.basis === 'pr-description', diff = t.items.filter(function (x) { return x.result !== 'as-written'; }).length;
+        var title = byPr ? 'PR description says / code does' : 'Ticket says / code does';
+        var rows = t.items.slice().sort(function (a, b) { return RESULT_ORDER.indexOf(a.result) - RESULT_ORDER.indexOf(b.result); }).map(function (x) {
+          return h('div', { class: 'tvcrow' }, [h('b', { class: 'res', text: RESULT_TEXT[x.result] || x.result || '' }), h('span', null, [inline(h('span'), ' ' + x.requirement), x.note ? h('div', { class: 'sub', text: x.note }) : null, (x.files || []).length ? h('div', { class: 'sub', text: x.files.map(base).join(', ') }) : null])]);
+        });
+        var kids = [head('tvc', title + ' (' + (diff ? diff + (diff === 1 ? ' differs' : ' differ') : 'all as written') + ')', o2 ? 'hide' : 'show', o2, draw)];
+        if (o2) {
+          if (byPr) kids.push(h('div', { class: 'sub', text: 'No ticket was read for this review, so this compares the PR description with the code.' }));
+          else if (t.ticket) kids.push(h('div', { class: 'sub', text: 'Ticket: ' + t.ticket }));
+          kids = kids.concat(rows);
+          if ((t.unchecked || []).length) kids.push(h('div', { class: 'sub', text: 'Could not be checked:' }), h('ul', null, t.unchecked.map(function (x) { return h('li', { text: x }); })));
+        }
+        box.appendChild(h('div', { class: 'tvc' + (o2 ? ' open' : '') }, kids));
+      }
+    }
+    draw();
+    return box;
+  }
+  // The step a file is read under: the one whose role is the file's role, else its first.
+  function stepOfFile(f) {
+    var sts = (f.steps || []).map(stepById).filter(Boolean);
+    for (var i = 0; i < sts.length; i++) if (sts[i].role && sts[i].role === f.role) return sts[i];
+    return sts[0] || null;
+  }
+  function fileWhy(f) {
+    var st = stepOfFile(f); if (!st || !(st.why || st.example)) return null;
+    var kids = [];
+    if (st.why) kids.push(h('div', null, [h('b', { text: 'Why it\'s shaped this way: ' }), inline(h('span'), st.why)]));
+    if (st.example && (st.example.before || st.example.after)) kids.push(h('div', null, [h('b', { text: 'In the example: ' }), inline(h('span'), (st.example.before ? st.example.before : '') + (st.example.before && st.example.after ? ' → ' : '') + (st.example.after ? st.example.after : ''))]));
+    return h('div', { class: 'filewhy' }, kids);
+  }
+  function fileBanner(f) {
+    var kids = [];
+    if (f.movedFrom) kids.push(h('div', { text: 'Moved from ' + f.movedFrom + ', ' + f.similarity + '% unchanged' }));
+    if (f.differs) kids.push(h('div', { text: 'Differs from the others in its group: ' + f.differs }));
+    if (f.sameAs && f.sameAs !== f.path && !f.differs) {
+      var j = fileIndex(f.sameAs), link = j >= 0 ? h('a', { href: '#/file/' + (j + 1), text: base(f.sameAs) }) : base(f.sameAs);
+      kids.push(h('div', null, f.dim ? ['Same change as ', link, '. A comparison confirmed it, so you can skip this one.'] : ['Labelled as the same change as ', link, ' (a comparison did not confirm it, so read it).']));
+    }
+    return kids.length ? h('div', { class: 'filebanner' }, kids) : null;
+  }
   function fileStory(f) {
     storySel = null;
     var mine = (f.steps || []).map(function (id) { return stepNo(id); }).join(', ');
     return h('div', { style: 'display:flex;flex-direction:column;gap:6px' }, [
-      h('div', { class: 'cap', text: 'Where this code sits' + (mine ? ' · this file is in step ' + mine : ' · this file is not part of the story') }),
-      storyBox(f, true)
+      h('div', { class: 'cap', text: 'Where this code sits' + (mine ? ' · this file is in step ' + mine : ' · this file is not part of the walkthrough') }),
+      storyBox(f, true),
+      fileWhy(f)
     ]);
   }
   function stepBadges(f) {
     return (f.steps || []).map(function (id) { var st = stepById(id); return st ? h('span', { class: 'snum', style: '--lc:' + laneColor(st.system) + ';margin-right:4px', title: st.label, text: String(stepNo(id)) }) : null; });
   }
 
+  // ---- Orientation above the walkthrough: the point, the bigger picture, and the example to follow ----
+  var SOURCE_TEXT = { 'ticket+code': 'read from the ticket and checked against the code', ticket: 'read from the ticket; the code was not checked', title: 'from the ticket title only', code: 'read from the code', inferred: 'inferred', 'not found': 'not found' };
+  function exampleBasis(e) { return e.unchanged ? 'this workflow already exists and should behave the same' : ({ scenario: 'from a ticket scenario', test: 'from the PR’s tests', constructed: 'constructed, not run' }[e.source] || ''); }
+  function orientBox() {
+    var box = h('div', { class: 'orient' });
+    function plainTable(t) {
+      return h('div', { class: 'md' }, [h('div', { class: 'mtable' }, [h('table', null, [
+        h('thead', null, [h('tr', null, (t.head || []).map(function (c) { return h('th', { text: String(c) }); }))]),
+        h('tbody', null, (t.rows || []).map(function (r) { return h('tr', null, r.map(function (c) { return h('td', { text: String(c) }); })); }))])])]);
+    }
+    function detail() {
+      if (!orientSel) return null;
+      if (orientSel.kind === 'b') {
+        var st = WORK.steps[orientSel.i]; if (!st) return null;
+        var kids = [h('div', { class: 'sub', text: 'Bigger picture' + (st.here ? ' · this PR' : '') + (st.outside ? ' · from other work' : '') }), h('h3', { text: 'Step ' + (orientSel.i + 1) + ': ' + st.label })];
+        kids.push(srow('Ticket', h('span', { text: st.ticket ? st.ticket + (st.status ? ' · ' + st.status : '') : 'No ticket found' })));
+        kids.push(srow('Source', h('span', { text: SOURCE_TEXT[st.source] || st.source || 'not stated' })));
+        if (st.note) kids.push(srow('Note', inline(h('span'), st.note)));
+        if (st.corrected) kids.push(srow('Corrected', h('span', { text: 'You corrected this step; a refresh will not overwrite it.' })));
+        return h('div', { class: 'sdetail odetail', style: '--lc:#4b5563' }, kids);
+      }
+      var e = EXAMPLE, ks = [h('div', { class: 'sub', text: 'Example · ' + (exampleBasis(e) || 'source not stated') }), h('h3', { text: e.title || 'An example' })];
+      if (e.setup) ks.push(srow('Setup', inline(h('span'), e.setup)));
+      if (e.table && (e.table.rows || []).length) ks.push(srow('Before and after', plainTable(e.table)));
+      if ((e.scenario || []).length) ks.push(srow('Scenario', h('div', null, e.scenario.map(function (x) { return h('div', null, [inline(h('span'), x.line), h('span', { class: 'sub', text: '  → ' + (x.owner === 'here' ? 'this PR' : x.owner || 'nobody found') + (x.note ? ' (' + x.note + ')' : '') })]); }))));
+      if ((e.extras || []).length) ks.push(srow('Also try', h('div', null, e.extras.map(function (x) { return h('div', { text: x.title + (x.reaches ? ': reaches ' + x.reaches : '') }); }))));
+      if ((e.unreached || []).length) ks.push(srow('Not reached by any example', h('div', null, e.unreached.map(function (x) { return h('div', { text: x }); }))));
+      return h('div', { class: 'sdetail odetail', style: '--lc:#4b5563' }, ks);
+    }
+    function draw() {
+      box.innerHTML = '';
+      if (pr.point && pr.point.length) box.appendChild(h('div', { class: 'point' }, [h('div', { class: 'cap', text: 'The point' })].concat(pr.point.map(function (t) { return inline(h('p'), t); }))));
+      if (WORK) {
+        var when = WORK.asOf && !isNaN(Date.parse(WORK.asOf)) ? ' · as of ' + new Date(WORK.asOf).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+        var steps = h('div', { class: 'bsteps' });
+        WORK.steps.forEach(function (st, i) {
+          var on = orientSel && orientSel.kind === 'b' && orientSel.i === i;
+          steps.appendChild(h('button', { class: 'bstep' + (st.here ? ' here' : '') + (st.outside ? ' outside' : '') + (st.corrected ? ' corrected' : '') + (st.ticket ? '' : ' none') + (on ? ' sel' : ''), type: 'button', 'aria-pressed': on ? 'true' : 'false', title: st.label,
+            onclick: function () { orientSel = on ? null : { kind: 'b', i: i }; draw(); } }, [
+            h('span', { class: 'snum', text: String(i + 1) }), h('span', { text: clip(st.label, 40) }),
+            h('small', { text: [st.here ? 'This PR' : '', st.ticket ? st.ticket + (st.status ? ' · ' + st.status : '') : 'no ticket', st.outside ? 'from other work' : '', st.corrected ? 'corrected by reviewer' : ''].filter(Boolean).join(' · ') })]));
+        });
+        box.appendChild(h('div', { class: 'bigpic' }, [h('div', { class: 'cap', text: 'Bigger picture' + (WORK.title ? ': ' + WORK.title : '') + when }), steps]));
+      }
+      if (EXAMPLE) {
+        var e = EXAMPLE, on2 = orientSel && orientSel.kind === 'e', basis = exampleBasis(e);
+        box.appendChild(h('button', { class: 'follow' + (on2 ? ' sel' : ''), type: 'button', 'aria-pressed': on2 ? 'true' : 'false', onclick: function () { orientSel = on2 ? null : { kind: 'e' }; draw(); } }, [
+          h('b', { text: 'Follow' }), h('span', { text: (e.title || 'An example') + (e.coreCount ? ' · passes through ' + e.coveredCore + ' of ' + e.coreCount + ' core steps' : '') + (basis ? ' · ' + basis : '') })]));
+      }
+      var d = detail(); if (d) box.appendChild(d);
+    }
+    draw();
+    return box;
+  }
+
   function pageTitle() { return 'Review in Context' + (pr.number ? ' - PR #' + pr.number : '') + (pr.title ? ' - ' + pr.title : ''); }
   function renderMap() {
     document.title = pageTitle();
-    var count = h('span', { class: 'sub', text: nDone() + ' of ' + files.length + ' reviewed' });
+    var count = h('span', { class: 'sub', id: 'rcount', text: nDone() + ' of ' + files.length + ' reviewed' });
     var rows = files.map(function (f, i) {
       var a = attnCount(f), nc = S.comments.filter(function (c) { return c.path === f.path; }).length;
       var box = h('input', { type: 'checkbox', 'aria-label': 'Reviewed: ' + f.path, onchange: function () { S.reviewed[f.path] = box.checked; count.textContent = nDone() + ' of ' + files.length + ' reviewed'; api('reviewed', { path: f.path, value: box.checked }).catch(function () {}); } });
       box.checked = !!S.reviewed[f.path];
-      return h('tr', null, [
+      return h('tr', { class: f.dim ? 'dim' : '' }, [
         h('td', { text: String(i + 1) }),
         STORY ? h('td', null, stepBadges(f)) : null,
-        h('td', null, [h('a', { class: 'file', href: '#/file/' + (i + 1), text: f.path }), f.summary ? h('div', { class: 'sub', text: f.summary }) : null]),
+        h('td', null, [h('a', { class: 'file', href: '#/file/' + (i + 1), text: f.path }), f.role === 'core' ? h('span', { class: 'chip core small', text: 'core' }) : f.dim ? h('span', { class: 'chip copy small', text: 'copy' }) : f.role ? h('span', { class: 'chip small', text: f.role }) : null, f.summary ? h('div', { class: 'sub', text: f.summary }) : null]),
         h('td', null, [h('span', { class: 'badge ' + f.status, text: f.status })]),
         h('td', { text: f.skipped ? 'not shown: ' + f.skipped : String((f.changes || []).length) }),
         h('td', null, [a ? h('span', { class: 'badge attn', text: a + ' to check' }) : null, nc ? h('span', { class: 'sub', text: ' ' + nc + ' comment' + (nc === 1 ? '' : 's') }) : null]),
@@ -944,7 +1134,9 @@ td a.file{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
     });
     var first = 0;
     for (var i = 0; i < files.length; i++) { if (!S.reviewed[files[i].path]) { first = i; break; } }
-    if (STORY) { storySel = null; for (var si = 0; si < STORY.steps.length; si++) if ((STORY.steps[si].files || []).length) { storySel = { kind: 's', id: STORY.steps[si].id }; break; } }
+    orientSel = null; roleOpen = {}; listOpen = {};
+    // With roles on the steps the map is orientation, so no step card is open until one is clicked; without roles the first step with files opens as before.
+    if (STORY) { storySel = null; if (!STORY.steps.some(function (st) { return ROLE_NAMES.indexOf(st.role) >= 0; })) for (var si = 0; si < STORY.steps.length; si++) if ((STORY.steps[si].files || []).length) { storySel = { kind: 's', id: STORY.steps[si].id }; break; } }
     app.innerHTML = '';
     app.appendChild(h('div', { class: 'wrap' }, [
       h('div', { class: 'bar' }, [
@@ -953,9 +1145,11 @@ td a.file{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
         h('div', { class: 'rowx' }, [themeBtn(), pauseBtn()])
       ]),
       pr.summary ? h('div', null, [inline(h('span'), pr.summary)]) : null,
-      STORY ? h('div', { class: 'cap', text: 'Where this code sits: the whole PR as one story' }) : null,
+      (pr.point || WORK || EXAMPLE) ? orientBox() : null,
+      STORY ? h('div', { class: 'cap', text: 'Walkthrough: where this code sits, in the order to read it' }) : null,
       STORY ? storyBox(null, false) : null,
-      h('div', { style: 'display:flex;justify-content:space-between;align-items:baseline;gap:12px' }, [h('div', { class: 'cap', text: files.length + ' changed files' + (STORY ? ', in the order the story runs' : '') }), count]),
+      (NOTIN || TVC) ? listsBox() : null,
+      h('div', { style: 'display:flex;justify-content:space-between;align-items:baseline;gap:12px' }, [h('div', { class: 'cap', text: files.length + ' changed files' + (STORY ? ', in walkthrough order' : '') }), count]),
       h('div', { class: 'tablewrap' }, [h('table', null, [
         h('thead', null, [h('tr', null, (STORY ? ['#', 'Step', 'File', 'Status', 'Changes', 'Flags', 'Reviewed'] : ['#', 'File', 'Status', 'Changes', 'Flags', 'Reviewed']).map(function (t) { return h('th', { text: t }); }))]),
         h('tbody', null, rows)
@@ -976,7 +1170,7 @@ td a.file{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
     var box = h('input', { type: 'checkbox', id: 'rev', onchange: function () { S.reviewed[f.path] = box.checked; cnt.textContent = ' · ' + nDone() + ' reviewed'; api('reviewed', { path: f.path, value: box.checked }).catch(function () {}); } });
     box.checked = !!S.reviewed[f.path];
     var chips = [];
-    for (var j = Math.max(0, idx - 1); j <= Math.min(N - 1, idx + 2); j++) chips.push(h('a', { class: 'chip' + (j === idx ? ' cur' : '') + (S.reviewed[files[j].path] && j !== idx ? ' done' : ''), href: '#/file/' + (j + 1), title: files[j].path, text: (j + 1) + ' ' + base(files[j].path) + ' · ' + files[j].status }));
+    for (var j = Math.max(0, idx - 1); j <= Math.min(N - 1, idx + 2); j++) chips.push(h('a', { class: 'chip' + (j === idx ? ' cur' : '') + (S.reviewed[files[j].path] && j !== idx ? ' done' : '') + (files[j].role === 'core' ? ' core' : '') + (files[j].dim && j !== idx ? ' dim' : ''), href: '#/file/' + (j + 1), title: files[j].path, text: (j + 1) + ' ' + base(files[j].path) + ' · ' + files[j].status }));
     var before = Math.max(0, idx - 1), after = Math.max(0, N - 1 - (idx + 2));
     function more(n, word) { return h('a', { class: 'sub', href: '#/map', title: 'See the whole list', text: n + ' ' + word + ' file' + (n === 1 ? '' : 's') }); }
     var code = h('div', { class: 'code', tabindex: '0', 'aria-label': 'Whole file, scrollable' });
@@ -1239,6 +1433,7 @@ td a.file{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
       ]),
       !STORY && !(f.flow && f.flow.length) && !f.skipped ? h('div', { style: 'display:flex;flex-direction:column;gap:6px' }, [h('div', { class: 'cap', text: 'Where this code sits' }), h('div', { class: 'rowx' }, [h('span', { class: 'sub', text: 'Claude did not describe where this file sits in the flow.' }), h('button', { class: 'btn small', type: 'button', text: 'Ask Claude where this sits', onclick: function () { openChat({ kind: 'file', path: f.path, label: f.path }, 'Where does this file sit in the overall flow? What runs before it and what runs after it?'); } })])]) : null,
       STORY && !f.skipped ? fileStory(f) : (f.flow && f.flow.length ? flowStrip(f) : null),
+      fileBanner(f),
       f.summary ? h('div', { class: 'sub', style: 'font-size:14px' }, [inline(h('span'), f.summary)]) : null,
       changes.length ? h('div', { class: 'jumps' }, [h('b', { text: 'Jump to' })].concat(jumpBtns)) : null,
       h('div', { class: 'stagewrap' }, [headsEl, stage]),

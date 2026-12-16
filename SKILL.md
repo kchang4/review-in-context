@@ -63,13 +63,17 @@ Tickets are stored once, in a shared folder, and every session that links a tick
 
 Then run `rcc tickets`. It prints the whole chain, when each ticket was last fetched, and the local path of every downloaded attachment. Open the images and documents with your file-reading tool and actually look at them: designs, screenshots and diagrams often show what "done" means better than the text. Say which attachments you could not open.
 
-**Enough context for "Where this code sits".** The ticket chain alone is not enough to tell the story of a change. Also read:
+**Enough context for "Where this code sits".** The ticket chain alone is not enough to explain where a change sits. Also read:
 
 - the epic, the story under review, and its sub-tasks or engineering tasks (Jira: `parent = <STORY>`);
 - the sibling stories and tasks under the same epic that touch the same area, with their comments (the epic lists them by key; open them, do not just read the keys);
 - the PR description, and the code comments and docs next to the changed code.
 
 Work from the PR up: the user's action in the story, then where it goes in the changed code, then what comes before and after in the wider feature. In your notes say which parts came from a ticket and which from code or docs, say when something is inferred, and say when something could not be read.
+
+**The bigger picture.** Run `rcc work <KEY>` with the key of the ticket under review. It fetches that ticket, its parents up to the top, the siblings under each parent and the tickets linked to it (one hop), saves them with the other tickets, and prints one line each, marking any that sit outside the ticket's own parent chain "from other work". If an earlier review under the same top parent saved a map, it prints that map's steps too: reuse it, change only what this PR shows is out of date, and keep every step marked `corrected`. With no Jira access it prints `NO_JIRA_ENV`: read the same tickets another way and pipe them in as a JSON array with `rcc work save <KEY>`. If no ticket can be read at all, say so, leave `work` out, and compare the PR description with the code instead (section 3).
+
+From those tickets you write `work` (section 3): the steps of the larger piece of work in the order they happen, one of them this PR. A sibling is only as good as its ticket; say `ticket` (not `ticket+code`) when you did not read its PR or code. Look for what a reader might assume this PR does but a sibling or a parent does instead: those become "Not in this PR".
 
 Use all of this as context for "before and after" and for flags. Where the code and a ticket disagree, show the disagreement in the change's note and do not pick a side.
 
@@ -84,6 +88,10 @@ For each shown file, and for each change in it (in the same order `skeleton` lis
 - **Flags**: things a diff view hides. A caller that was not updated to match a changed signature. A safety or permission check that exists and is not used. Something still pointing at deleted code. Behaviour that differs between old and new. Mark these `"attention": true` on the entity and `"level": "attention"` on the change, and say plainly what the problem is and where.
 - **Before and after**, in one or two plain sentences each, for every change and once more for the file as a whole.
 
+**Delegate the tracing when you can.** If an agent named `rcc-analyst` is available (the reviewer starts Claude with `rcc launch`), do not read and trace every file in this conversation: that fills your context with code that every later turn pays for. Split the shown files into batches of about 5 to 8, in story order, and start one `rcc-analyst` per batch with the session folder, its files and a part number (`1`, `2`, ...). Start independent batches in the same turn. Each writes `parts/partN.json` and replies in a few lines; `rcc build` folds the parts into `annotations.json`. You still write `flow`, `story`, `systems`, `glossary` and `pr` yourself, since those need the whole PR and the tickets, and you check every attention flag the analysts report against the code before keeping it. If no `rcc-analyst` is available, do the tracing yourself as described here.
+
+**Search in batches.** Put independent lookups in one command (several `git grep` calls joined with `;`) or in one turn, not one per turn: every extra turn re-reads the whole conversation.
+
 Rules:
 
 - Every snippet is copied from the real file, with its real starting line number. Never write code from memory.
@@ -91,7 +99,7 @@ Rules:
 - A script may generate the boilerplate (file summaries, empty cards, the `version` field). It must not fill in `starts`/`uses` for you: trace them per change, including later changes in the same file, not only the first.
 - Write `flow` from your `starts`/`uses` entities so there is one source of truth: the step before "here" is what `starts` points at, the step after is what `uses` points at. `rcc build` warns when a change has no `starts` but its file's flow shows a step before it (or no `uses` but a step after).
 - Test files and docs (`*.test.*`, `*.spec.*`, `tests/`, `__tests__/`, `docs/`, `*.md`) do not need `starts`, `uses` or `flow`. `rcc build` fills a one-line summary for any of them you leave out. To mark another file this way, set `"kind": "test"` or `"kind": "docs"` on it.
-- Put `"version": 3` at the top level of `annotations.json`. `rcc build` and `rcc resume` warn when it is missing or older, because the rules above were added after earlier versions.
+- Put `"version": 4` at the top level of `annotations.json`. `rcc build` and `rcc resume` warn when it is missing or older than 3, because the rules above were added after earlier versions. A version 3 file still builds; it gets a note that version 4 adds the orientation keys below.
 - Say when something is inferred, for example a link read from infrastructure config rather than a function call.
 - Plain language. A reviewer who has never seen this code should understand each sentence.
 - Keep cards short: `name` is the thing, `sub` is a few words on how this PR relates to it.
@@ -100,7 +108,7 @@ Shape of the file:
 
 ```json
 {
-  "version": 3,
+  "version": 4,
   "pr": { "title": "optional override", "summary": "one or two sentences on what the PR does" },
   "entities": {
     "someId": {
@@ -132,9 +140,9 @@ Shape of the file:
 }
 ```
 
-- `flow` is required for every file. It fills the "Where this code sits" strip and tells the story of the ticket, not just the neighbouring code. Step 1 is the user's action from the story or epic. If there is a problem this code solves (a cross-origin rule, a permission check, a data shape), give it its own step. Then this file, marked `"state": "here"` (exactly one step), then what happens next in the larger feature. Use 4 to 6 steps, in the order things happen. `state` is one of `here`, `changed` (another file in this PR), `unchanged`, `external`. Example for an address-rewriting helper: "User presses Export" > "exportReport asks for the file" > "Problem: browser blocks the download (cross-origin rule)" > "fileUrl.ts rewrites the address" (here) > "Dev server proxy forwards the request" > "File returns and is saved". For a file with no run-time path (config or types), describe what reads or depends on it instead, for example build > this config > the service that loads it.
+- `flow` is required for every file. It fills the "Where this code sits" strip and explains the ticket, not just the neighbouring code. Step 1 is the user's action from the story or epic. If there is a problem this code solves (a cross-origin rule, a permission check, a data shape), give it its own step. Then this file, marked `"state": "here"` (exactly one step), then what happens next in the larger feature. Use 4 to 6 steps, in the order things happen. `state` is one of `here`, `changed` (another file in this PR), `unchanged`, `external`. Example for an address-rewriting helper: "User presses Export" > "exportReport asks for the file" > "Problem: browser blocks the download (cross-origin rule)" > "fileUrl.ts rewrites the address" (here) > "Dev server proxy forwards the request" > "File returns and is saved". For a file with no run-time path (config or types), describe what reads or depends on it instead, for example build > this config > the service that loads it.
 - Each flow step has a `label` (at most 40 characters) and an optional `note` (at most 60). The page shows one line per step and cuts anything longer with an ellipsis. Put longer plain-language text in an optional `detail`: the reviewer clicks the step (or presses Enter or Space on it) to open it under the strip. A `changed` or `external` step whose label is more than about 4 words needs a `detail`. `rcc build` warns about all three, naming the file and step, and about any file without a flow.
-**The whole-PR story (preferred over a per-file `flow`).** Add three optional top-level keys. With a `story`, every file shows the same story with its own step highlighted, the map page shows it once for the whole PR, and files are listed in the order the story runs. A file that is in a story step needs no `flow`.
+**The walkthrough (preferred over a per-file `flow`; its key is `story`).** Add three optional top-level keys. With a `story`, every file shows the same walkthrough with its own step highlighted, the map page shows it once for the whole PR, and files are listed in the order of the walkthrough. A file that is in a step needs no `flow`. (On the page, "story" only ever means a ticket of that type.)
 
 ```json
 "systems": [ { "id": "web", "name": "Web app", "sub": "unchanged" }, { "id": "api", "name": "API" }, { "id": "db", "name": "Database" } ],
@@ -148,12 +156,43 @@ Shape of the file:
 "glossary": { "idempotent": { "term": "idempotent", "aliases": ["idempotency"], "kind": "General term", "short": "One-line plain definition.", "detail": "What it means in this PR." } }
 ```
 
-- `systems` are the lanes, for example the app, the warehouse, the reporting tool, or only one of them when the PR lives in one system. Name only the systems the story touches. A system's colour comes from its position in the list.
+- `systems` are the lanes, for example the app, the warehouse, the reporting tool, or only one of them when the PR lives in one system. Name only the systems the walkthrough touches. A system's colour comes from its position in the list.
 - Steps run in the order things happen. Consecutive steps in the same system share a lane. Step 1 is usually the user's action. A step no file in the PR changes (a raw table, tables that pick a column up with no code change) has `"files": []` and is drawn dashed.
 - Every changed file that is shown must be listed in the `files` of at least one step, in the order a reviewer should read them. A file may be in several steps. `rcc build` warns about any that is in none.
 - A handoff goes between two steps in different systems. `after` is the id of the last step before it. `via` says what does the connecting: a process, a workflow, or the files in the PR. Say plainly when it is not in this repo or not in this PR. `rcc build` warns when two neighbouring steps are in different systems and there is no handoff.
 - `glossary` is every word a reviewer who does not work in this area would not know: system names, tools, internal terms, business terms. The page underlines each one wherever it appears and opens the definition when clicked. `term` is what to match (matching ignores case); `aliases` are other spellings. Do not define everyday words.
 - Text in a step, handoff or glossary entry can use backticks for code and `**bold**`. Every `label` is at most 40 characters.
+
+**Orientation for a reader who comes in blind (version 4; every key is optional, and a file without them builds as before).** The map page opens with the point, the bigger picture and one example, then the walkthrough with a role and a reason on each step. Keep that page to one screen of orientation: one line per item, with the detail behind a click.
+
+```json
+"pr": { "summary": "…", "point": ["The problem, one sentence.", "What this PR does about it.", "What it leaves out."] },
+"work": { "key": "ORG-100", "title": "…", "asOf": "2026-12-15T17:00:00Z", "steps": [
+  { "label": "Capture the value in the app", "ticket": "ORG-110", "status": "Shipped", "source": "ticket", "outside": true },
+  { "label": "Store it in the database", "ticket": "ORG-123", "status": "In review", "source": "ticket+code", "here": true },
+  { "label": "Show it on the record", "ticket": null, "status": null, "source": "not found" } ] },
+"story": { "steps": [
+  { "id": "check", "system": "api", "label": "Check the value", "role": "core", "files": ["src/api/check.ts"], "short": "…",
+    "why": "Why it is shaped this way, one or two sentences.", "example": { "before": "…", "after": "…" } },
+  { "id": "carry", "system": "api", "label": "Pass it through each record type", "role": "repeated", "files": ["src/a/mapper.ts", "src/b/mapper.ts", "src/c/mapper.ts"],
+    "group": { "read": ["src/a/mapper.ts"], "members": [ { "name": "b", "files": ["src/b/mapper.ts"] } ], "note": "Same change in each; read one.",
+               "differs": [ { "file": "src/c/mapper.ts", "how": "Needs a cast because its view lacks the column." } ] } } ] },
+"dismissedGroups": [ { "files": ["src/x.ts", "src/y.ts"], "why": "They look alike but are unrelated." } ],
+"example": { "title": "One record with three fields", "source": "scenario", "setup": "…", "table": { "head": ["Field", "Before", "After"], "rows": [["…", "…", "…"]] },
+  "scenario": [ { "line": "Given …", "owner": "here" }, { "line": "When I view the record", "owner": "ORG-124", "note": "not built yet" } ],
+  "covers": ["check"], "extras": [ { "title": "…", "reaches": "…" } ], "unreached": ["…"] },
+"notInPr": [ { "what": "Showing it on the record", "where": "ORG-124", "source": "ticket" } ],
+"ticketVsCode": { "ticket": "ORG-123", "basis": "ticket", "items": [ { "requirement": "…", "result": "as-written" }, { "requirement": "…", "result": "differently", "note": "How." } ], "unchecked": ["…"] }
+```
+
+- **The point.** Up to three plain sentences: the problem, what this PR does about it, and what it leaves out.
+- **`work`** comes from `rcc work`. Set `key` to the top parent it printed, mark exactly one step `here`, and mark steps from other work `outside`. `source` is one of `ticket+code`, `ticket`, `title`, `code`, `inferred`, `not found`; `asOf` is when you read the tickets. Keep any step the reviewer corrected (`corrected: true`). With no ticket read, leave `work` out. `rcc build` saves it for later reviews under the same top parent.
+- **Roles.** Give every walkthrough step a `role`: `core` (carries the idea of the PR), `repeated` (the same change in several files), `plumbing` (declarations and wiring that follow from the core) or `tests`. Every core step needs a `why`: one or two sentences on why the change is shaped this way, with what to check in `watch`. Use one reading order, usually the order things happen at run time; when a step is out of that order, say why in its `why`.
+- **Repeated files.** `rcc skeleton` suggests groups of files that carry the same change. Use each as a repeated step's `group` (`read`: the file or files to read; `members`: the others; `differs`: any member that is not quite the same, and how), or dismiss it under `dismissedGroups` with a reason. `rcc build` warns about a suggestion you ignored. You may join parallel groups into one set (for example every record type's mapper and repository). The page greys a file out only when the script confirmed it carries the same change; you can label other files but not grey them, and nothing is hidden.
+- **The example.** One concrete thing followed through the walkthrough, before and after. Prefer, in this order, the ticket's user-story scenarios (Given / When / Then), then the PR's tests, then one you construct (`"source": "constructed"`; the page says "constructed, not run"). Take concrete values from the PR's tests where they exist; never present a made-up value as observed. Among the candidates choose the one that passes through the most core steps, list them in `covers`, add a small `extras` example for what it misses, and list in `unreached` what no example reaches. When a scenario runs past this PR, keep every line and give each an `owner`: `"here"`, a ticket key, or null when nobody was found. When the PR changes no behaviour, say so in the point and still follow the existing workflow that passes through the most changes, with `"unchanged": true`.
+- **Not in this PR.** What a reader would assume this PR does but it does not, and where it goes instead (a sibling ticket, a parent, or nowhere found), each with a `source`. Scenario lines owned by another ticket belong here too.
+- **Ticket says / code does.** Each requirement of the ticket against the code: `as-written`, `differently` (say how), `not-in-pr` or `not-in-ticket`. List under `unchecked` what you could not read (a document the ticket cites that is not in the repository, a sibling you did not open). With no ticket, set `ticket` to null and `basis` to `pr-description`. State differences neutrally: this is a comparison, not a grade.
+- Every statement says whether it came from a ticket, from code, or is inferred, and says "not found" or "not checked" plainly. `rcc build` warns about a core step with no `why`, a repeated step with no `group.read`, an unknown `role`, `source` or `result`, an example that names a step that does not exist, a `work` without exactly one `here`, and a suggested group you neither used nor dismissed.
 
 - `refs` make a name in the code clickable. `line` is the new line number (the old one for a deleted file) and `text` must appear on that line.
 - `level` is `attention`, `ok`, or left out.
@@ -163,7 +202,7 @@ For a large PR, annotate the files in order and run steps 4 and 5 after the firs
 
 ## 4. Build
 
-Run `rcc build`. It also writes your analysis as short linked notes under `brief/` (`INDEX.md` first), which is what you read later instead of `annotations.json`. If it lists problems (an unknown id, a ref whose text is not on that line, a change count that does not match, a snippet that does not match the real file, a missing `starts`/`uses` reason, a flow that contradicts `starts`/`uses`), fix `annotations.json` and build again until it is clean.
+Run `rcc build`. It also writes your analysis as short linked notes under `brief/` (`INDEX.md` first, and `ticket.md` for "Not in this PR" and "Ticket says / code does"), which is what you read later instead of `annotations.json`, and saves `work` so a later review under the same top parent can reuse it. If it lists problems (an unknown id, a ref whose text is not on that line, a change count that does not match, a snippet that does not match the real file, a missing `starts`/`uses` reason, a flow that contradicts `starts`/`uses`), fix `annotations.json` and build again until it is clean.
 
 ## 5. Open the review
 
@@ -189,7 +228,7 @@ The reviewer may keep the page open for hours. Do not spend tokens while they re
 
 **Handling what the wait returns**
 
-- `QUESTION <id>`: the output gives what the reviewer clicked (file, line, change or card), the code around it, anything already said on that line in the PR, what they wrote, and the path of your saved notes on that file. Read that one notes page for your earlier conclusions about the file; do not reread `annotations.json` or the other pages. Open `INDEX.md` or `story.md` only for a question about how the pieces fit. If they ask you to fetch the tickets or PR comments again, rerun `rcc jira <KEY>` (or your own fetch) or `rcc comments` and say what is new. Investigate in the repository as needed, then answer as above.
+- `QUESTION <id>`: the output gives what the reviewer clicked (file, line, change or card), the code around it, anything already said on that line in the PR, what they wrote, and the path of your saved notes on that file. Read that one notes page for your earlier conclusions about the file; do not reread `annotations.json` or the other pages. Open `INDEX.md` or `story.md` only for a question about how the pieces fit. If they ask you to fetch the tickets or PR comments again, rerun `rcc jira <KEY>` (or your own fetch) or `rcc comments` and say what is new. If they say a bigger-picture step is wrong, fix that step in `work.steps` of `annotations.json`, set `"corrected": true` on it so a later refresh does not undo the fix, and run `rcc build`. Investigate in the repository as needed, then answer as above.
 - `PAUSED`: the reviewer pressed "Pause session" on the page because they are stepping away. Run `rcc stop`, stop listening, and tell them in one line that everything is saved and `/review-code-in-context --resume` picks it up. Do not post or summarise anything.
 - `FINISHED`: the reviewer submitted the review. Report what happened (the review link, or the file the review was saved to), run `rcc stop`, and stop listening.
 
@@ -208,7 +247,7 @@ Posting to GitHub happens only when the reviewer presses Submit in the page. Nev
 1. Run `rcc sessions`. It lists every session, newest first, with when it was started and last used, the repository and branch, and progress.
 2. If exactly one session belongs to this repository and is not submitted, resume it. Otherwise show the list as printed and ask which one.
 3. Run `rcc resume <id>`. Read out any NOTE or WARNING it prints (for example that the branch has moved since the session started).
-4. Read the session's `brief/INDEX.md` to get your earlier analysis back (it is short, and links one page per file, the story and the glossary; open a page only when you need it. Do not read the whole of `annotations.json`), and run `rcc history` to read the earlier conversation, the reviewer's draft comments and which files they marked reviewed, since this terminal session may have no memory of them. Treat that conversation as already said: do not answer old questions again unless they are marked not answered. Then refresh what may have changed while you were away: run `rcc comments`, and fetch the linked tickets again as in step 2b. Tell the reviewer about anything new.
+4. Read the session's `brief/INDEX.md` to get your earlier analysis back (it is short, and links one page per file, the walkthrough, the ticket comparison and the glossary; open a page only when you need it. Do not read the whole of `annotations.json`), and run `rcc history` to read the earlier conversation, the reviewer's draft comments and which files they marked reviewed, since this terminal session may have no memory of them. Treat that conversation as already said: do not answer old questions again unless they are marked not answered. Then refresh what may have changed while you were away: run `rcc comments`, and fetch the linked tickets again as in step 2b. Tell the reviewer about anything new.
 5. Tell the reviewer where they left off, then continue at step 6. Questions that were asked but never answered are delivered again by `rcc wait`.
 
 If `resume` says the analysis was not finished, continue from step 3 using that session's `skeleton.json`.
@@ -223,11 +262,14 @@ If `resume` says the analysis was not finished, continue from step 3 using that 
     skeleton.json             the diff, as files, lines and changes
     annotations.json          your analysis
     data.json                 the two merged, as shown in the page
-    brief/                    your analysis as short linked notes, written by `rcc build`: INDEX.md, story.md, glossary.md, files/NN-name.md
+    parts/                    fragments written by rcc-analyst, folded into annotations.json by `rcc build` (done/ holds the merged ones)
+    brief/                    your analysis as short linked notes, written by `rcc build`: INDEX.md, story.md (the walkthrough), ticket.md, glossary.md, files/NN-name.md
     state.json                files marked reviewed, draft comments, the conversation
     pr-comments.json          the last copy of what is on the PR
   tickets/<KEY>/              one folder per ticket, shared by every session that links it
     ticket.json, files/
+  work/<TOP>/                 the saved bigger picture for one top parent, shared by every review under it
+    map.json, map.prev.json
 ```
 
 Tickets are stored once and linked from sessions, so two reviews under the same story or epic share them. `rcc sessions`, `rcc tickets` and `rcc resume` report other sessions that share a ticket with the current one. When they do, tell the reviewer in one line, and read the related session's `annotations.json` if it helps you explain how the two PRs fit together.
