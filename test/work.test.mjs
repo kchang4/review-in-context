@@ -16,9 +16,10 @@ const issues = {
   'ORG-5': { type: 'Story', summary: 'Another story', status: 'To Do', parent: 'ORG-1' },
   'ORG-7': { type: 'Task', summary: 'Lonely task', status: 'To Do', parent: null },
   'ORG-8': { type: 'Epic', summary: 'Other work', status: 'Done', parent: null },
+  'ORG-10': { type: 'Task', summary: 'Links to a restricted ticket', status: 'To Do', parent: null, links: [{ dir: 'outward', name: 'relates to', key: 'ORG-404' }] },
   'ORG-9': { type: 'Task', summary: 'Parent reads', status: 'Shipped', parent: 'ORG-8', links: [{ dir: 'outward', name: 'relates to', key: 'ORG-50' }] },
 };
-const state = { fail: false, hits: [] };
+const state = { fail: false, html: false, hits: [] };
 const body = (k) => {
   const i = issues[k];
   return { key: k, fields: { summary: i.summary, status: { name: i.status }, issuetype: { name: i.type }, parent: i.parent ? { key: i.parent } : undefined, updated: '2026-12-15T10:00:00.000+0000', description: i.description || null,
@@ -29,6 +30,7 @@ before(async () => {
   server = http.createServer((req, res) => {
     state.hits.push(req.url);
     if (state.fail) { res.writeHead(500); return res.end('boom'); }
+    if (state.html) { res.setHeader('content-type', 'text/html'); return res.end('<html>log in</html>'); }
     const u = new URL(req.url, 'http://x'), m = /^\/rest\/api\/3\/issue\/([^/]+)$/.exec(u.pathname);
     res.setHeader('content-type', 'application/json');
     if (m && issues[m[1]]) return res.end(JSON.stringify(body(m[1])));
@@ -146,4 +148,26 @@ test('jira error prints one line and saves nothing', async () => {
 
 test('build still works with no work key at all', async () => {
   const an = v4(); delete an.work; assert.equal(build(an).code, 0);
+});
+
+test('an unreachable Jira prints one line and saves nothing', async () => {
+  const r = await work(['ORG-3'], { env: { ...env(), JIRA_BASE_URL: 'http://127.0.0.1:1' } });
+  assert.notEqual(r.code, 0);
+  assert.equal(r.err.trim().split('\n').length, 1, r.err);
+});
+
+test('a reply that is not JSON prints one line', async () => {
+  state.html = true;
+  const r = await work(['ORG-3']);
+  state.html = false;
+  assert.notEqual(r.code, 0);
+  assert.equal(r.err.trim().split('\n').length, 1, r.err);
+});
+
+test('a linked ticket that cannot be read is skipped, not fatal', async () => {
+  const r = await work(['ORG-10']);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.match(r.out, /^ORG-10 \|/m);
+  assert.match(r.out, /ORG-404/);
+  assert.match(r.out, /could not read/i);
 });

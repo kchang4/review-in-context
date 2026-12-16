@@ -111,12 +111,17 @@ function suggestGroups(files) {
   const groups = [];
   for (const f of files) {
     if (f.skipped || lightKind(f.path)) continue;
-    const norm = normalisedChange(f);
-    if (norm.size < GROUP_MIN_LINES) continue;
+    const norm = normalisedChange(f), side = (k) => [...norm].filter((x) => x[0] === k).length;
+    if (Math.max(side('+'), side('-')) < GROUP_MIN_LINES) continue; // a modified line counts once, not as a removal plus an addition
     const g = groups.find((x) => matchShare(x.norm, norm) >= GROUP_MATCH);
-    if (g) { g.files.push(f.path); g.share = Math.min(g.share, matchShare(g.norm, norm)); } else groups.push({ files: [f.path], norm, share: 1 });
+    if (g) { g.files.push(f.path); g.norms[f.path] = norm; g.share = Math.min(g.share, matchShare(g.norm, norm)); } else groups.push({ files: [f.path], norm, norms: { [f.path]: norm }, share: 1 });
   }
-  return groups.filter((g) => g.files.length >= 2).map((g, i) => ({ id: 'g' + (i + 1), files: g.files.slice().sort(), share: Math.round(g.share * 100) / 100 }));
+  const r2 = (n) => Math.round(n * 100) / 100;
+  return groups.filter((g) => g.files.length >= 2).map((g, i) => {
+    const files = g.files.slice().sort(), shares = {};
+    files.forEach((a) => { shares[a] = {}; files.forEach((b) => { if (a !== b) shares[a][b] = r2(matchShare(g.norms[a], g.norms[b])); }); });
+    return { id: 'g' + (i + 1), files, share: r2(g.share), shares };
+  });
 }
 
 function skeleton(baseArg) {
@@ -268,6 +273,8 @@ function merge() {
       const g = st.group;
       if (!isObj(g) || !strs(g.read) || !g.read.length) { warn.push('step "' + id + '": group.read must be a list of the file paths to read; group dropped.'); delete st.group; }
       else {
+        if ('members' in g && !isList(g.members)) warn.push('step "' + id + '": group.members must be a list of { "name", "files" }; ignored.');
+        if ('differs' in g && !isList(g.differs)) warn.push('step "' + id + '": group.differs must be a list of { "file", "how" }; ignored.');
         g.members = isList(g.members) ? g.members.filter((x) => isObj(x) && strs(x.files)) : []; g.differs = isList(g.differs) ? g.differs.filter((x) => isObj(x) && x.file) : [];
         const inStep = new Set(st.files || []);
         [].concat(g.read, ...g.members.map((x) => x.files), g.differs.map((x) => x.file)).forEach((p) => { if (!inStep.has(p)) warn.push('group file not in the step\'s files: ' + p + ' (step "' + id + '")'); });
@@ -283,14 +290,16 @@ function merge() {
   let work = null;
   if ('work' in an) {
     const w = an.work;
-    if (!isObj(w) || !isList(w.steps) || !w.steps.length) warn.push('work.steps must be a non-empty list of bigger-picture steps; "work" dropped.');
+    const wsteps = isObj(w) && isList(w.steps) ? w.steps.filter(isObj) : [];
+    if (isObj(w) && isList(w.steps) && wsteps.length < w.steps.length) warn.push('work.steps: ' + (w.steps.length - wsteps.length) + ' entr' + (w.steps.length - wsteps.length === 1 ? 'y is' : 'ies are') + ' not an object; dropped.');
+    if (!wsteps.length) warn.push('work.steps must be a non-empty list of bigger-picture steps; "work" dropped.');
     else {
-      work = Object.assign({}, w);
-      w.steps.forEach((st, i) => {
+      work = Object.assign({}, w, { steps: wsteps });
+      wsteps.forEach((st, i) => {
         longLabel('work step ' + (i + 1), st.label);
         if ('source' in st && !SOURCES.includes(st.source)) warn.push('unknown source: ' + st.source + ' (work step ' + (i + 1) + ')');
       });
-      const here = w.steps.filter((st) => st.here).length;
+      const here = wsteps.filter((st) => st.here).length;
       if (here !== 1) warn.push('work needs exactly one step marked here (found ' + here + ').');
     }
   }
@@ -304,7 +313,9 @@ function merge() {
       const ids = new Set((story ? story.steps : []).map((st) => String(st.id)));
       if (!strs(e.covers)) { if ('covers' in e) warn.push('example.covers must be a list of walkthrough step ids; dropped.'); example.covers = []; }
       else example.covers = e.covers.filter((id) => { if (!ids.has(id)) warn.push('example.covers names an unknown step: ' + id); return ids.has(id); });
-      example.extras = isList(e.extras) ? e.extras : []; example.unreached = strs(e.unreached) ? e.unreached : [];
+      const objs = (k) => { if (!(k in e)) return []; if (!isList(e[k])) { warn.push('example.' + k + ' must be a list of objects; dropped.'); return []; } const ok = e[k].filter(isObj); if (ok.length < e[k].length) warn.push('example.' + k + ': entries that are not objects were dropped.'); return ok; };
+      example.extras = objs('extras'); example.scenario = objs('scenario'); example.unreached = strs(e.unreached) ? e.unreached : [];
+      if ('table' in e && !(isObj(e.table) && isList(e.table.head) && isList(e.table.rows) && e.table.rows.every(isList))) { warn.push('example.table must be { \"head\": [..], \"rows\": [[..]] } ; dropped.'); delete example.table; }
       const core = (story ? story.steps : []).filter((st) => st.role === 'core').map((st) => String(st.id));
       example.coreCount = core.length; example.coveredCore = example.covers.filter((id) => core.includes(id)).length;
     }
@@ -319,10 +330,12 @@ function merge() {
     const t = an.ticketVsCode;
     if (!isObj(t) || !isList(t.items)) warn.push('ticketVsCode must be { "ticket", "basis", "items": [...] }; dropped.');
     else {
-      ticketVsCode = Object.assign({}, t, { unchecked: strs(t.unchecked) ? t.unchecked : [] });
+      const items = t.items.filter(isObj);
+      if (items.length < t.items.length) warn.push('ticketVsCode.items: entries that are not objects were dropped.');
+      ticketVsCode = Object.assign({}, t, { items, unchecked: strs(t.unchecked) ? t.unchecked : [] });
       if ('basis' in t && t.basis !== 'ticket' && t.basis !== 'pr-description') { warn.push('ticketVsCode.basis must be ticket or pr-description.'); delete ticketVsCode.basis; }
       if (!ticketVsCode.basis) ticketVsCode.basis = t.ticket ? 'ticket' : 'pr-description';
-      t.items.forEach((x) => { if (x && 'result' in x && !RESULTS.includes(x.result)) warn.push('unknown result: ' + x.result + ' (ticketVsCode "' + String(x.requirement || '').slice(0, 20) + '")'); });
+      items.forEach((x) => { if (x && 'result' in x && !RESULTS.includes(x.result)) warn.push('unknown result: ' + x.result + ' (ticketVsCode "' + String(x.requirement || '').slice(0, 20) + '")'); });
     }
   }
   const files = sk.files.map((f) => {
@@ -375,7 +388,7 @@ function merge() {
         const differ = g.differs.find((x) => x.file === f.path);
         if (differ) f.differs = differ.how || 'Differs from the others.';
         if (f.role !== 'repeated' || g.read.includes(f.path) || differ || !g.members.some((x) => x.files.includes(f.path))) continue;
-        const sg = (sk.groups || []).find((x) => x.files.includes(f.path)), match = sg && g.read.find((r) => sg.files.includes(r));
+        const sg = (sk.groups || []).find((x) => x.files.includes(f.path)), match = sg && g.read.find((r) => sg.files.includes(r) && ((sg.shares || {})[f.path] || {})[r] >= GROUP_MATCH);
         f.sameAs = match || g.read[0]; if (match) f.dim = true;
       }
     });
@@ -734,10 +747,10 @@ function writeWorkTicket(t) {
 }
 async function workFetch(key, baseUrl, email, tok) {
   const auth = 'Basic ' + Buffer.from(email + ':' + tok).toString('base64'), FIELDS = 'summary,status,issuetype,parent,updated,issuelinks';
-  const get = async (route, what) => {
-    const r = await fetch(baseUrl + route, { headers: { authorization: auth, accept: 'application/json' } });
-    if (!r.ok) die('Jira answered ' + r.status + ' for ' + what + '. Check the key and the three JIRA_ variables.');
-    return r.json();
+  const get = async (route, what, soft) => {
+    let r; try { r = await fetch(baseUrl + route, { headers: { authorization: auth, accept: 'application/json' } }); } catch (e) { die('could not reach Jira at ' + baseUrl + ' (' + ((e.cause && e.cause.code) || e.message) + '). Check JIRA_BASE_URL.'); }
+    if (!r.ok) { if (soft) return null; die('Jira answered ' + r.status + ' for ' + what + '. Check the key and the three JIRA_ variables.'); }
+    try { return await r.json(); } catch { if (soft) return null; die('Jira did not answer with JSON for ' + what + '. Check JIRA_BASE_URL and that the token is valid.'); }
   };
   const toTicket = (j, full) => {
     const f = j.fields || {};
@@ -747,14 +760,16 @@ async function workFetch(key, baseUrl, email, tok) {
     return t;
   };
   const got = new Map();
-  const full = async (k) => { const t = toTicket(await get('/rest/api/3/issue/' + encodeURIComponent(k) + '?fields=' + FIELDS + ',description,comment', k), true); got.set(t.key, t); return t; };
+  const full = async (k, soft) => { const j = await get('/rest/api/3/issue/' + encodeURIComponent(k) + '?fields=' + FIELDS + ',description,comment', k, soft); if (!j) return null; const t = toTicket(j, true); got.set(t.key, t); return t; };
+  const unread = [];
   const chain = [];
   for (let k = key; k && chain.length < 6;) { const t = await full(k); chain.unshift(t); k = t.parent; }
   for (const parent of chain.map((t) => t.parent).filter(Boolean)) {
     const j = await get('/rest/api/3/search/jql?jql=' + encodeURIComponent('parent = ' + parent) + '&fields=' + FIELDS + '&maxResults=100', 'the tickets under ' + parent);
     (j.issues || []).forEach((i) => { if (!got.has(i.key)) got.set(i.key, toTicket(i, false)); });
   }
-  for (const l of chain[chain.length - 1].links) if (!got.has(l.key)) await full(l.key);
+  for (const l of chain[chain.length - 1].links) if (!got.has(l.key) && !(await full(l.key, true))) unread.push(l.key);
+  unread.forEach((k) => console.log('could not read linked ticket ' + k + ' (restricted or deleted); left out.'));
   return [...got.values()]; // nothing is written until every call has succeeded
 }
 function printWork(key, refresh) {

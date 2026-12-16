@@ -202,6 +202,19 @@ test('mark copies reviewed ticks members only', { skip }, () => withPage(v4(), a
   assert.equal(states.ticked['src/observation/observation.mapper.js'], false, 'the differing file stays unticked');
 }));
 
+test('mark copies reviewed leaves a file that is also in a core step unticked', { skip }, () => { const an = v4(); an.story.steps.find((x) => x.id === 'core2').files.push('src/asset/asset.mapper.js');
+  return withPage(an, async (p) => {
+  const ticked = await p.evalJs(`(function () {
+    document.querySelectorAll('.rolebar')[0].click();
+    document.querySelector('.sstep.repeated').click();
+    var b = document.querySelector('.markcopies'); if (b) b.click();
+    var t = {}; Array.prototype.forEach.call(document.querySelectorAll('tbody input[type=checkbox]'), function (c) { t[c.getAttribute('aria-label').replace('Reviewed: ', '')] = c.checked; });
+    return t;
+  })()`);
+  assert.equal(ticked['src/asset/asset.mapper.js'], false, 'a core file is never bulk-ticked');
+  assert.equal(ticked['src/location/location.mapper.js'], true);
+}); });
+
 test('v3 session file page has no .filebanner and no .chip.dim', { skip }, () => { const an = v4(); an.version = 3; ['work', 'example', 'notInPr', 'ticketVsCode', 'dismissedGroups'].forEach((k) => delete an[k]); delete an.pr.point; an.story.steps.forEach((s) => { delete s.role; delete s.why; delete s.example; delete s.group; });
   return withFile(an, 'src/util/a.js', async (p) => {
     assert.equal(await p.count('.filebanner'), 0);

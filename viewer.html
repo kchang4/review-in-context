@@ -917,7 +917,7 @@ tr.dim td{opacity:.62}
     if (st && st.group) {
       var g = st.group;
       kids.push(srow('Same change in several files', h('div', null, [h('div', { text: 'Read ' + g.read.map(base).join(', ') + (g.members.length ? '. The same change is also in: ' + g.members.map(function (m) { return m.name || m.files.map(base).join(', '); }).join(', ') + '.' : '.') + (g.note ? ' ' + g.note : '') })].concat(g.differs.map(function (x) { return h('div', { text: base(x.file) + ' differs: ' + x.how }); })))));
-      var copies = []; g.members.forEach(function (m) { m.files.forEach(function (pth) { if (g.read.indexOf(pth) < 0 && !g.differs.some(function (x) { return x.file === pth; }) && copies.indexOf(pth) < 0 && fileIndex(pth) >= 0) copies.push(pth); }); });
+      var copies = []; g.members.forEach(function (m) { m.files.forEach(function (pth) { if (g.read.indexOf(pth) < 0 && !g.differs.some(function (x) { return x.file === pth; }) && copies.indexOf(pth) < 0 && fileIndex(pth) >= 0 && files[fileIndex(pth)].role !== 'core') copies.push(pth); }); });
       if (copies.length) kids.push(srow('', h('button', { class: 'btn small markcopies', type: 'button', text: 'Mark the ' + copies.length + ' cop' + (copies.length === 1 ? 'y' : 'ies') + ' reviewed', onclick: function () {
         copies.forEach(function (pth) { S.reviewed[pth] = true; api('reviewed', { path: pth, value: true }).catch(function () {}); });
         Array.prototype.forEach.call(document.querySelectorAll('input[type=checkbox]'), function (bx) { var l = bx.getAttribute('aria-label') || ''; if (l.indexOf('Reviewed: ') === 0 && copies.indexOf(l.slice(10)) >= 0) bx.checked = true; });
