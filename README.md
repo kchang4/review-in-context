@@ -82,6 +82,19 @@ node ~/.claude/skills/review-code-in-context/rcc.mjs launch --print    # show th
 
 It starts Claude Code with a one-hour prompt cache (so a pause of more than five minutes does not make the next question re-read everything at full price), switches off tools a review never uses (override with `RCC_DISALLOW=Tool1,Tool2`), and makes a smaller helper, `rcc-analyst`, available. Claude hands batches of files to the helper for the caller and usage tracing, so that code stays out of the main conversation. The helper's model defaults to `sonnet` (change with `RCC_ANALYST_MODEL`). Without the launcher the review works the same, just with Claude doing all the tracing itself.
 
+## Understanding a PR when you come in blind
+
+The map page is built to answer four questions before you open a file. Everything below is optional: a review without it looks as it always did.
+
+- **The point.** Up to three sentences: the problem, what the PR does about it, what it leaves out.
+- **The bigger picture.** A short row of steps for the larger piece of work this PR belongs to, built from the ticket, its parents, its siblings and linked tickets. The step for this PR is filled in; steps from other work are dashed; each says where it came from. Click one for its ticket, status and source. The map is saved, so the next review in the same area starts from it.
+- **An example to follow.** One concrete thing (a record, a request) followed through the walkthrough, before and after, chosen because it passes through the most core steps. It is taken from the ticket's scenarios first, then the PR's tests; one made up for the review is labelled "constructed, not run". The page says which changes it reaches and which nothing reaches.
+- **The walkthrough.** The steps in one reading order. Each step has a role (core, repeated, plumbing, tests), core steps say why they are shaped the way they are, and steps that are only copies or wiring collapse into one line you can open. Files that carry the same change are grouped: read one, and the copies are greyed in the file list (only when a comparison confirmed it) and say which file they copy. You can open any of them.
+
+Under the walkthrough, two short lists: **Not in this PR** (what you might assume it does but another ticket does) and **Ticket says / code does** (each requirement against the code: as written, done differently, not in this PR, or in the PR but not in the ticket). They compare; they do not grade. With no ticket, the second list compares the PR description with the code and says so.
+
+If a step in the bigger picture is wrong, say so in the chat; Claude corrects it and your correction is kept when the map is refreshed.
+
 ## The review page
 
 **Files.** The bar at the top shows which file you are on ("File 4 of 17"), with Previous and Next, and a tick box to mark a file reviewed. **Back to map** lists every file with its status, number of changes, flags and your comments. Lock files, generated files and binaries are listed but not shown.
@@ -199,6 +212,8 @@ Nothing is written into your repository. Everything is under your home folder:
                          draft comments and conversation
   tickets/<KEY>/         one folder per ticket, with its attachments,
                          shared by every review that links it
+  work/<TOP>/            the saved bigger picture for one top parent
+                         (map.json), shared by every review under it
 ```
 
 This holds source code, ticket text and attachments, unencrypted. Delete a session folder to remove a review, or the whole folder to remove everything.
@@ -210,7 +225,7 @@ The review page is served only on your own machine (`127.0.0.1`) and is protecte
 - **The analysis is Claude's reading of your code.** Caller and usage tracing is only as good as the search. Treat an orange flag as something to check, not a verdict, and "None found" as "not found", not "none exist".
 - **One commit per review.** New commits need a new review. Uncommitted changes are not shown.
 - **PR threads are shown flat.** Replies are not grouped, resolved threads are not marked, and you cannot reply inside an existing thread.
-- **Only the task, story and epic chain is fetched.** Sibling tickets are not. Older Jira projects that link stories to epics through the separate "Epic Link" field may not show the epic.
+- **Tickets around the one under review.** The task, story and epic chain is fetched in full. `rcc work` also fetches the siblings under each parent (title, status and links only, unless Claude opens one) and one hop of linked tickets. A sibling's step on the bigger picture is as good as its ticket: unless Claude says it checked the PR or code, it is "ticket only". Older Jira projects that link stories to epics through the separate "Epic Link" field may not show the epic.
 - **Posting back is GitHub only.**
 - **Very large files.** Files over 200,000 lines are skipped; anything smaller is shown, and only the lines near the screen are drawn so big files stay fast. Ticket attachments over 20 MB are not downloaded. Images pasted into GitHub comments appear as links.
 
@@ -232,11 +247,12 @@ Claude runs these for you; they are listed for debugging. Run them from the repo
 
 | Command | What it does |
 | --- | --- |
-| `skeleton [base]` | Starts a session and lists the changed files and changes. Uses the PR's own base when there is a PR (`--force-base` to override). |
+| `skeleton [base]` | Starts a session and lists the changed files and changes, with suggested groups of files that carry the same change and the files that were moved. Uses the PR's own base when there is a PR (`--force-base` to override). |
 | `build` | Merges Claude's analysis (and any `parts/` written by the helper) with the diff and reports mistakes in it. If the page is open, it updates in place. |
 | `start` | Starts the local page and opens the browser. |
 | `wait [seconds]` / `reply <id>` | How Claude receives and answers your questions. |
 | `comments` | Fetches and prints what is on the PR. |
+| `work <KEY>` / `work save <KEY>` | Fetches the ticket, its parents, siblings and linked tickets and prints the bigger picture, with any saved map (`--refresh` updates statuses). `work save` takes the tickets as JSON on stdin when Jira cannot be read directly. |
 | `jira <KEY>` / `tickets` | Fetches and prints the linked tickets. `tickets save <KEY>` stores one you read another way (JSON on stdin). |
 | `sessions` / `resume [id]` | Lists and reopens saved reviews. |
 | `history` | Prints the saved conversation, draft comments and reviewed files of the current session. |

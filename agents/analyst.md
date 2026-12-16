@@ -31,4 +31,4 @@ Output: write ONE file, `<session folder>/parts/partN.json`, shaped like this an
 
 Do not write `flow`, `story`, `systems` or `glossary`: the main session writes those, because they need the whole PR and the tickets. Do not run `rcc` commands.
 
-Your final message is at most five lines: the part file path, how many files and changes it covers, and the file paths and one phrase for each attention flag. Do not paste the JSON or the code.
+Your final message is at most five lines: the part file path, how many files and changes it covers, and the file paths and one phrase for each attention flag. Also name any file you found to be a copy of another (the same change in a different record type, for example) and which file it copies. Do not paste the JSON or the code.
