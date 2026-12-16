@@ -31,7 +31,8 @@ const SKIP = [
 
 // Bump when annotations.json gains a requirement, so older files are flagged by build and resume.
 // 2: every file needs a "flow".  3: every non-test change needs starts/uses (or startsNone/usesNone), plus this "version" field.
-const ANNOTATION_VERSION = 3;
+// 4: optional point, bigger picture, roles, example, not-in-this-PR and ticket-vs-code (older files still build, with a note).
+const ANNOTATION_VERSION = 4, ANNOTATION_MIN = 3;
 // Tests and docs need no hand-traced callers. A file can also say "kind": "test" or "docs" in annotations.json.
 const LIGHT = [
   [/(^|\/)(__tests__|__mocks__|tests?|specs?|e2e|fixtures)\//i, 'test'],
@@ -217,7 +218,8 @@ function merge() {
   const an = readJSON(P('annotations.json'), {});
   const warn = [];
   const ents = an.entities || {}, afiles = an.files || {};
-  if (!(an.version >= ANNOTATION_VERSION)) warn.push('annotations.json is ' + (an.version ? 'version ' + an.version : 'missing "version"') + ', the skill now expects ' + ANNOTATION_VERSION + '. Re-read SKILL.md section 3, fix what it asks for (see the warnings below), then add "version": ' + ANNOTATION_VERSION + ' at the top level.');
+  if (!(an.version >= ANNOTATION_MIN)) warn.push('annotations.json is ' + (an.version ? 'version ' + an.version : 'missing "version"') + ', the skill now expects at least ' + ANNOTATION_MIN + '. Re-read SKILL.md section 3, fix what it asks for (see the warnings below), then add "version": ' + ANNOTATION_VERSION + ' at the top level.');
+  const notes = an.version >= ANNOTATION_MIN && an.version < ANNOTATION_VERSION ? ['NOTE: annotations.json is version ' + an.version + '. Version ' + ANNOTATION_VERSION + ' adds the point, the bigger picture, step roles and reasons, an example, "Not in this PR" and "Ticket says / code does" (all optional; this file builds as it is). See SKILL.md section 3.'] : [];
   const realLines = {};
   const fileAt = (p) => (p in realLines ? realLines[p] : (realLines[p] = attempt(() => splitLines(git('show', sk.pr.sha + ':' + p)), null) || attempt(() => splitLines(git('show', sk.pr.mergeBase + ':' + p)), null)));
   Object.keys(afiles).forEach((p) => { if (!sk.files.some((f) => f.path === p)) warn.push('annotations name a file that is not in the diff: ' + p); });
@@ -246,6 +248,83 @@ function merge() {
     story.steps.forEach((st, i) => { const n = story.steps[i + 1]; if (n && n.system !== st.system && !story.handoffs.some((hd) => String(hd.after) === String(st.id))) warn.push('story: steps "' + st.id + '" (' + st.system + ') and "' + n.id + '" (' + n.system + ') are in different systems but have no handoff between them. Add { "after": "' + st.id + '", "label": "what carries the data across" }.'); });
   }
   Object.entries(glossary).forEach(([k, g]) => { if (!g || !g.short) warn.push('glossary "' + k + '": missing "short" (a one-line plain-language definition).'); });
+  // ---- Version 4 (all optional): the point, the bigger picture, roles and reasons, an example, and two lists. A bad key is dropped with a warning. ----
+  const ROLES = ['core', 'repeated', 'plumbing', 'tests'], SOURCES = ['ticket+code', 'ticket', 'title', 'code', 'inferred', 'not found'], RESULTS = ['as-written', 'differently', 'not-in-pr', 'not-in-ticket'], EX_SOURCES = ['scenario', 'test', 'constructed'];
+  const isList = Array.isArray, isObj = (x) => !!x && typeof x === 'object' && !isList(x), strs = (x) => isList(x) && x.every((y) => typeof y === 'string');
+  const longLabel = (what, label) => { if (String(label || '').length > FLOW_LABEL_MAX) warn.push('label over ' + FLOW_LABEL_MAX + ' characters: ' + what + ' ("' + String(label).slice(0, 20) + '…")'); };
+  const prOver = Object.assign({}, an.pr || {});
+  if ('point' in prOver) {
+    if (!strs(prOver.point)) { warn.push('pr.point must be a list of up to 3 short sentences (strings); dropped.'); delete prOver.point; }
+    else if (prOver.point.length > 3) { warn.push('pr.point has ' + prOver.point.length + ' sentences; only the first 3 are kept.'); prOver.point = prOver.point.slice(0, 3); }
+    else if (!prOver.point.length) delete prOver.point;
+  }
+  if (story) story.steps.forEach((st) => {
+    const id = String(st.id);
+    if ('role' in st && !ROLES.includes(st.role)) { warn.push('unknown role: ' + st.role + ' (step "' + id + '"). Use core, repeated, plumbing or tests.'); delete st.role; }
+    if (st.role === 'core' && !st.why) warn.push('core step "' + id + '" has no why: add one or two sentences on why the change is shaped this way.');
+    if ('example' in st && !isObj(st.example)) { warn.push('step "' + id + '": example must be { "before", "after" }; dropped.'); delete st.example; }
+    const hadGroup = 'group' in st;
+    if (hadGroup) {
+      const g = st.group;
+      if (!isObj(g) || !strs(g.read) || !g.read.length) { warn.push('step "' + id + '": group.read must be a list of the file paths to read; group dropped.'); delete st.group; }
+      else {
+        g.members = isList(g.members) ? g.members.filter((x) => isObj(x) && strs(x.files)) : []; g.differs = isList(g.differs) ? g.differs.filter((x) => isObj(x) && x.file) : [];
+        const inStep = new Set(st.files || []);
+        [].concat(g.read, ...g.members.map((x) => x.files), g.differs.map((x) => x.file)).forEach((p) => { if (!inStep.has(p)) warn.push('group file not in the step\'s files: ' + p + ' (step "' + id + '")'); });
+      }
+    }
+    if (st.role === 'repeated' && !hadGroup) warn.push('repeated step "' + id + '" needs group.read: the file to read; the others are copies.');
+  });
+  if (an.version >= 4 && isList(sk.groups)) {
+    const covered = (story ? story.steps : []).filter((st) => st.group).map((st) => new Set([].concat(st.group.read, ...st.group.members.map((x) => x.files))));
+    const dismissed = (isList(an.dismissedGroups) ? an.dismissedGroups : []).filter(isObj).map((d) => { if (!d.why) warn.push('dismissedGroups entry needs a "why".'); return new Set(strs(d.files) ? d.files : []); });
+    sk.groups.forEach((g) => { if (![...covered, ...dismissed].some((set) => g.files.every((f) => set.has(f)))) warn.push('suggested group ' + g.id + ' is not used: use it as a step\'s group, or list it under dismissedGroups with a reason (' + g.files.slice(0, 3).join(', ') + (g.files.length > 3 ? ', …' : '') + ').'); });
+  }
+  let work = null;
+  if ('work' in an) {
+    const w = an.work;
+    if (!isObj(w) || !isList(w.steps) || !w.steps.length) warn.push('work.steps must be a non-empty list of bigger-picture steps; "work" dropped.');
+    else {
+      work = Object.assign({}, w);
+      w.steps.forEach((st, i) => {
+        longLabel('work step ' + (i + 1), st.label);
+        if ('source' in st && !SOURCES.includes(st.source)) warn.push('unknown source: ' + st.source + ' (work step ' + (i + 1) + ')');
+      });
+      const here = w.steps.filter((st) => st.here).length;
+      if (here !== 1) warn.push('work needs exactly one step marked here (found ' + here + ').');
+    }
+  }
+  let example = null;
+  if ('example' in an) {
+    const e = an.example;
+    if (!isObj(e)) warn.push('example must be an object; dropped.');
+    else {
+      example = Object.assign({}, e);
+      if ('source' in e && !EX_SOURCES.includes(e.source)) warn.push('unknown example.source: ' + e.source + ' (use scenario, test or constructed).');
+      const ids = new Set((story ? story.steps : []).map((st) => String(st.id)));
+      if (!strs(e.covers)) { if ('covers' in e) warn.push('example.covers must be a list of walkthrough step ids; dropped.'); example.covers = []; }
+      else example.covers = e.covers.filter((id) => { if (!ids.has(id)) warn.push('example.covers names an unknown step: ' + id); return ids.has(id); });
+      example.extras = isList(e.extras) ? e.extras : []; example.unreached = strs(e.unreached) ? e.unreached : [];
+      const core = (story ? story.steps : []).filter((st) => st.role === 'core').map((st) => String(st.id));
+      example.coreCount = core.length; example.coveredCore = example.covers.filter((id) => core.includes(id)).length;
+    }
+  }
+  let notInPr = null;
+  if ('notInPr' in an) {
+    if (!isList(an.notInPr) || !an.notInPr.every((x) => isObj(x) && x.what)) warn.push('notInPr must be a list of { "what", "where", "source" }; dropped.');
+    else { notInPr = an.notInPr; notInPr.forEach((x) => { if ('source' in x && !SOURCES.includes(x.source)) warn.push('unknown source: ' + x.source + ' (notInPr "' + String(x.what).slice(0, 20) + '")'); }); }
+  }
+  let ticketVsCode = null;
+  if ('ticketVsCode' in an) {
+    const t = an.ticketVsCode;
+    if (!isObj(t) || !isList(t.items)) warn.push('ticketVsCode must be { "ticket", "basis", "items": [...] }; dropped.');
+    else {
+      ticketVsCode = Object.assign({}, t, { unchecked: strs(t.unchecked) ? t.unchecked : [] });
+      if ('basis' in t && t.basis !== 'ticket' && t.basis !== 'pr-description') { warn.push('ticketVsCode.basis must be ticket or pr-description.'); delete ticketVsCode.basis; }
+      if (!ticketVsCode.basis) ticketVsCode.basis = t.ticket ? 'ticket' : 'pr-description';
+      t.items.forEach((x) => { if (x && 'result' in x && !RESULTS.includes(x.result)) warn.push('unknown result: ' + x.result + ' (ticketVsCode "' + String(x.requirement || '').slice(0, 20) + '")'); });
+    }
+  }
   const files = sk.files.map((f) => {
     const a = afiles[f.path] || {};
     const light = !f.skipped && (a.kind === 'test' || a.kind === 'docs' ? a.kind : lightKind(f.path));
@@ -285,6 +364,22 @@ function merge() {
     const auto = light && !afiles[f.path] ? 'Only ' + light + ' files changed here (+' + f.adds + ' -' + f.dels + '); not traced in detail.' : '';
     return Object.assign({}, f, { light: light || undefined, summary: a.summary || auto, before: a.before || '', after: a.after || '', flow: a.flow || [], types: a.types || [], refs: a.refs || [], steps: stepsOf[f.path] || [], changes });
   });
+  files.forEach((f) => { if (f.oldPath && f.similarity != null) f.movedFrom = f.oldPath; });
+  if (story) {
+    const byFile = {}; story.steps.forEach((st) => (st.files || []).forEach((p) => { (byFile[p] = byFile[p] || []).push(st); }));
+    files.forEach((f) => {
+      const sts = byFile[f.path] || [], roles = sts.map((st) => st.role).filter(Boolean).sort((a, b) => ROLES.indexOf(a) - ROLES.indexOf(b));
+      if (roles.length) f.role = roles[0];
+      for (const st of sts) {
+        const g = st.group; if (!g) continue;
+        const differ = g.differs.find((x) => x.file === f.path);
+        if (differ) f.differs = differ.how || 'Differs from the others.';
+        if (f.role !== 'repeated' || g.read.includes(f.path) || differ || !g.members.some((x) => x.files.includes(f.path))) continue;
+        const sg = (sk.groups || []).find((x) => x.files.includes(f.path)), match = sg && g.read.find((r) => sg.files.includes(r));
+        f.sameAs = match || g.read[0]; if (match) f.dim = true;
+      }
+    });
+  }
   // With a story, review upstream to downstream: files follow the order of the steps they belong to; unmapped files next, files that are not shown last.
   if (story) {
     const pos = {}; story.steps.forEach((st, i) => { pos[String(st.id)] = (st.files || []).reduce((m, p, k) => { m[p] = i + k / 1000; return m; }, {}); });
@@ -303,9 +398,10 @@ function merge() {
     }
   });
   Object.values(ents).forEach((e) => { if (e.file && !sk.files.some((f) => f.path === e.file)) delete e.file; });
-  const data = { pr: Object.assign({}, sk.pr, an.pr || {}), entities: ents, files, systems, story, glossary };
+  const data = { pr: Object.assign({}, sk.pr, prOver), entities: ents, files, systems, story, glossary };
+  if (work) data.work = work; if (example) data.example = example; if (notInPr) data.notInPr = notInPr; if (ticketVsCode) data.ticketVsCode = ticketVsCode;
   writeJSON(P('data.json'), data);
-  return { data, warn };
+  return { data, warn, notes };
 }
 
 
@@ -410,7 +506,8 @@ function absorbParts() {
 async function build() {
   const absorbed = absorbParts();
   absorbed.forEach((l) => console.log(l));
-  const { data, warn } = merge();
+  const { data, warn, notes } = merge();
+  notes.forEach((l) => console.log(l));
   touchMeta({ analysed: true, files: data.files.length });
   const bf = writeBrief(data);
   console.log('Built ' + P('data.json') + ': ' + data.files.length + ' files, ' + Object.keys(data.entities).length + ' entities.');
@@ -765,7 +862,7 @@ async function resumeCmd(idArg, open) {
   if (sha && m.sha && sha !== m.sha) console.log('WARNING: the branch has moved since this session started (' + m.sha.slice(0, 7) + ' -> ' + sha.slice(0, 7) + '). The review still shows the old commit. Start a new session to review the new commits.');
   if (!fs.existsSync(P('annotations.json'))) return console.log('The analysis was not finished. Read ' + P('skeleton.json') + ' (or run skeleton again for a fresh session), write ' + P('annotations.json') + ', then run build and start.');
   const av = readJSON(P('annotations.json'), {}).version || 0;
-  if (av < ANNOTATION_VERSION) console.log('WARNING: annotations.json is ' + (av ? 'version ' + av : 'unversioned') + ' but the skill now expects ' + ANNOTATION_VERSION + '. Run build to see what the newer rules ask for, fix annotations.json, and add "version": ' + ANNOTATION_VERSION + '.');
+  if (av < ANNOTATION_MIN) console.log('WARNING: annotations.json is ' + (av ? 'version ' + av : 'unversioned') + ' but the skill now expects at least ' + ANNOTATION_MIN + '. Run build to see what the newer rules ask for, fix annotations.json, and add "version": ' + ANNOTATION_VERSION + '.');
   if (!fs.existsSync(P('data.json'))) await build();
   await start(open);
   const st = readJSON(P('state.json'), {});
