@@ -24,7 +24,7 @@ async function show(an, hash = '#/map', opts) {
   fs.writeFileSync(path.join(sess, 'annotations.json'), JSON.stringify(an));
   rcc(['build'], { cwd: repo.dir, home: repo.home });
   const page = await openPage(url + hash, opts);
-  await page.waitFor("document.querySelector('.wrap')");
+  try { await page.waitFor("document.querySelector('.wrap')"); } catch (e) { await page.close(); throw e; }
   return page;
 }
 async function withPage(an, fn, hash, opts) { const page = await show(an, hash, opts); try { await fn(page); } finally { await page.close(); } }
@@ -69,10 +69,74 @@ test('clicking a bigger-picture step and the example opens their cards', { skip 
 test('page with dropped malformed keys still renders the walkthrough', { skip }, () => { const an = v4(); an.pr.point = 'x'; an.work = { key: 'ORG-1' }; an.example.covers = 'core1'; return withPage(an, async (p) => {
   assert.equal(await p.count('.point'), 0);
   assert.equal(await p.count('.bigpic'), 0);
-  assert.ok(await p.count('.sstep') >= 4);
+  assert.equal(await p.count('.sstep.core'), 2, 'the walkthrough still renders its core steps');
+  assert.equal(await p.count('.rolebar'), 2);
 }); });
 
 test('v3 session has none of .point .bigpic .follow', { skip }, () => { const an = v4(); an.version = 3; ['work', 'example', 'notInPr', 'ticketVsCode', 'dismissedGroups'].forEach((k) => delete an[k]); delete an.pr.point; an.story.steps.forEach((s) => { delete s.role; delete s.why; delete s.example; delete s.group; }); return withPage(an, async (p) => {
   for (const s of ['.point', '.bigpic', '.follow']) assert.equal(await p.count(s), 0, s);
   assert.ok(await p.count('.sstep') >= 4);
 }); });
+
+const both = (p, js) => p.evalJs(`(function () { ${js} })()`);
+
+test('the walkthrough has its own heading', { skip }, () => withPage(v4(), async (p) => {
+  const t = await p.evalJs('document.body.innerText');
+  assert.match(t, /walkthrough/i);
+  assert.doesNotMatch(t, /one story/i);
+}));
+
+test('core steps show their why on the map', { skip }, () => withPage(v4(), async (p) => {
+  assert.equal(await p.count('.sstep.core .why'), 2);
+  assert.match(await p.text('.sstep.core .why'), /It tests that a key exists, not that it is null\./);
+}));
+
+test('non-core steps are collapsed to one line per role per lane', { skip }, () => withPage(v4(), async (p) => {
+  assert.equal(await p.count('.rolebar'), 2);
+  assert.equal(await p.count('.sstep.repeated'), 0);
+  const t = await p.evalJs("Array.prototype.map.call(document.querySelectorAll('.rolebar'), function (b) { return b.innerText; }).join(' | ')");
+  assert.match(t, /Same change × 6 · read 1 file, skip 4, 1 differs/);
+  assert.match(t, /Plumbing · 1 step, 6 files/);
+  const after = await both(p, "document.querySelectorAll('.rolebar')[0].click(); return document.querySelectorAll('.sstep.repeated').length;");
+  assert.equal(after, 1);
+}));
+
+test('a role is written as a word, not only a colour', { skip }, () => withPage(v4(), async (p) => {
+  assert.match(await p.text('.sstep.core .role'), /^core$/i);
+}));
+
+test('step detail shows "Why it\'s shaped this way" and "In the example"', { skip }, () => withPage(v4(), async (p) => {
+  const d = await both(p, "document.querySelectorAll('.sstep.core')[0].click(); var d = document.querySelector('.sdetail'); return d ? d.innerText : '';");
+  assert.match(d, /why it.s shaped this way/i);
+  assert.match(d, /in the example/i);
+  assert.match(d, /blank with a reason/);
+}));
+
+test('lists show counts and open in place', { skip }, () => withPage(v4(), async (p) => {
+  assert.match(await p.text('.notin'), /Not in this PR \(1\)/);
+  assert.match(await p.text('.tvc'), /Ticket says \/ code does \(1 differs\)/);
+  assert.doesNotMatch(await p.text('.notin'), /Showing the reason to anyone/);
+  const opened = await both(p, "document.querySelector('.notin .lhead').click(); return document.querySelector('.notin').innerText;");
+  assert.match(opened, /Showing the reason to anyone/);
+  assert.match(opened, /ORG-13/);
+}));
+
+test('ticket-vs-code lists differences first and has no pass/fail classes', { skip }, () => withPage(v4(), async (p) => {
+  const rows = await both(p, "document.querySelector('.tvc .lhead').click(); return Array.prototype.map.call(document.querySelectorAll('.tvc .tvcrow'), function (r) { return r.innerText + '||' + r.className; });");
+  assert.equal(rows.length, 2);
+  assert.match(rows[0], /Missing reference rule/);
+  assert.match(rows[1], /Nullable column/);
+  assert.equal(await p.count('.tvc .ok, .tvc .fail, .tvc .pass, .tvc .bad, .tvc .good'), 0);
+  for (const r of rows) assert.doesNotMatch(r.split('||')[1], /\b(ok|fail|pass|bad|good|error|warn)\b/);
+}));
+
+test('pr-description basis retitles the list', { skip }, () => { const an = v4(); an.ticketVsCode.ticket = null; an.ticketVsCode.basis = 'pr-description'; return withPage(an, async (p) => {
+  const t = await both(p, "document.querySelector('.tvc .lhead').click(); return document.querySelector('.tvc').innerText;");
+  assert.match(t, /PR description says \/ code does/);
+  assert.match(t, /No ticket was read/);
+}); });
+
+test('one-screen rule: everything above the file table fits 1440x900', { skip }, () => withPage(v4(), async (p) => {
+  const bottom = await p.evalJs("Math.round(document.querySelector('.lists').getBoundingClientRect().bottom)");
+  assert.ok(bottom <= 900, 'bottom of .lists is at ' + bottom + 'px');
+}));

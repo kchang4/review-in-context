@@ -181,6 +181,20 @@ td a.file{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
 .bstep.sel,.follow.sel{outline:3px solid var(--ink);outline-offset:1px}
 .follow{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:8px 12px;border:1px solid var(--edge);border-radius:10px;background:var(--bg);color:var(--ink);font:inherit;cursor:pointer;text-align:left}
 .follow b{font-size:12px;letter-spacing:.06em;text-transform:uppercase}
+.sstep.core{border-width:2px}
+.sstep.haswhy{flex-wrap:wrap;max-width:360px;align-items:flex-start}
+.sstep .why{flex-basis:100%;font-size:12px;line-height:17px;opacity:.85;font-weight:400;text-align:left}
+.sstep .role{font-size:10px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;opacity:.75}
+.sstep.repeated,.sstep.plumbing,.sstep.tests{opacity:.9}
+.rolebar{display:inline-flex;align-items:center;padding:5px 10px;border:1px dashed var(--edge);border-radius:8px;background:var(--bg);color:var(--ink);font:inherit;font-size:13px;cursor:pointer}
+.rolebar.open{border-style:solid;background:var(--panel)}
+.lists{display:flex;flex-direction:column;gap:6px}
+.notin,.tvc{border:1px solid var(--line);border-radius:10px;background:var(--bg)}
+.lhead{display:flex;gap:10px;align-items:baseline;width:100%;padding:8px 12px;border:0;background:transparent;color:var(--ink);font:inherit;cursor:pointer;text-align:left}
+.litem,.tvcrow{display:flex;gap:10px;padding:6px 12px;border-top:1px solid var(--line);font-size:14px}
+.litem{flex-direction:column;gap:2px}
+.tvcrow .res{flex:none;width:190px;font-size:12px;letter-spacing:.04em;text-transform:uppercase}
+.notin>.sub,.tvc>.sub,.tvc>ul{margin:0;padding:6px 12px 8px 28px}
 .shand{display:flex;gap:10px;align-items:center;flex-wrap:wrap;width:100%;padding:8px 12px 8px 136px;background:var(--panel);border:0;border-bottom:1px solid var(--line);color:var(--ink);font:inherit;font-size:13px;text-align:left;cursor:pointer}
 .shand.sel{outline:3px solid var(--ink);outline-offset:-3px}
 .pill{background:var(--strong);color:var(--on-strong);font-weight:700;font-size:11px;letter-spacing:.04em;padding:3px 10px;border-radius:999px;white-space:nowrap}
@@ -891,12 +905,32 @@ td a.file{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
     var kids = [h('div', { class: 'sub', text: tag }), h('h3', { text: st ? 'Step ' + stepNo(st.id) + ': ' + st.label : 'Handoff: ' + hd.label })];
     if (hd && hd.via) kids.push(srow('Done by', inline(h('span'), hd.via)));
     if (d.short) kids.push(srow('In short', inline(h('span'), d.short)));
+    if (st && st.why) kids.push(srow('Why it\'s shaped this way', inline(h('span'), st.why)));
+    if (st && st.example && (st.example.before || st.example.after)) kids.push(srow('In the example', inline(h('span'), (st.example.before ? 'Before: ' + st.example.before : '') + (st.example.after ? (st.example.before ? ' → ' : '') + 'After: ' + st.example.after : ''))));
+    if (st && st.group) {
+      var g = st.group;
+      kids.push(srow('Same change in several files', h('div', null, [h('div', { text: 'Read ' + g.read.map(base).join(', ') + (g.members.length ? '. The same change is also in: ' + g.members.map(function (m) { return m.name || m.files.map(base).join(', '); }).join(', ') + '.' : '.') + (g.note ? ' ' + g.note : '') })].concat(g.differs.map(function (x) { return h('div', { text: base(x.file) + ' differs: ' + x.how }); })))));
+    }
     if (d.from) kids.push(srow('Comes from', inline(h('span'), d.from)));
     if (d.to) kids.push(srow('Leads to', inline(h('span'), d.to)));
     if (d.watch) kids.push(srow('Watch for', inline(h('span'), d.watch)));
     if (fs.length) kids.push(srow('Files changed', h('div', { class: 'sfiles' }, fs.map(function (i) { var f = files[i]; return h('a', { class: cur && cur.path === f.path ? 'cur' : '', href: '#/file/' + (i + 1), text: base(f.path) + ' (+' + (f.adds || 0) + ' −' + (f.dels || 0) + ')' + (cur && cur.path === f.path ? ' · this file' : '') }); }))));
-    else if (st) kids.push(srow('Files changed', h('span', { class: 'sub', text: 'None. This step is part of the story but no file in this PR changes it.' })));
+    else if (st) kids.push(srow('Files changed', h('span', { class: 'sub', text: 'None. This step is part of the walkthrough but no file in this PR changes it.' })));
     return h('div', { class: 'sdetail', style: '--lc:' + color }, kids);
+  }
+  var ROLE_NAMES = ['core', 'repeated', 'plumbing', 'tests'], roleOpen = {}, listOpen = {};
+  function roleBarText(role, steps) {
+    var seen = {}, idxs = [];
+    steps.forEach(function (st) { filesOfStep(st).forEach(function (i) { if (!seen[i]) { seen[i] = 1; idxs.push(i); } }); });
+    var n = idxs.length, plural = function (k, w) { return k + ' ' + w + (k === 1 ? '' : 's'); };
+    if (role === 'repeated') {
+      var reads = {}, skip = 0, diff = 0;
+      steps.forEach(function (st) { ((st.group && st.group.read) || []).forEach(function (pth) { reads[pth] = 1; }); });
+      idxs.forEach(function (i) { if (files[i].dim) skip++; if (files[i].differs) diff++; });
+      var rd = Object.keys(reads).length || steps.length;
+      return 'Same change × ' + n + ' · read ' + plural(rd, 'file') + (skip ? ', skip ' + skip : '') + (diff ? ', ' + diff + ' differs' : '');
+    }
+    return (role === 'plumbing' ? 'Plumbing' : 'Tests') + ' · ' + plural(steps.length, 'step') + ', ' + plural(n, 'file');
   }
   // cur: the file being viewed (its steps are highlighted), or null on the map page.
   function storyBox(cur, compact) {
@@ -908,11 +942,27 @@ td a.file{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
         var c = laneColor(r.system), sys = sysById(r.system) || { name: r.system }, seen = {}, nf = 0;
         r.steps.forEach(function (st) { filesOfStep(st).forEach(function (i) { if (!seen[i]) { seen[i] = 1; nf++; } }); });
         var row = h('div', { class: 'lsteps' });
-        r.steps.forEach(function (st, i) {
-          if (i) row.appendChild(h('span', { class: 'arrow', 'aria-hidden': 'true', text: '→' }));
+        function stepBtn(st) {
           var here = cur && (cur.steps || []).indexOf(String(st.id)) >= 0, nfile = (st.files || []).length;
           var on = storySel && storySel.kind === 's' && String(storySel.id) === String(st.id);
-          row.appendChild(h('button', { class: 'sstep' + (nfile ? '' : ' ext') + (here ? ' here' : '') + (on ? ' sel' : ''), type: 'button', style: '--lc:' + c, 'aria-pressed': on ? 'true' : 'false', title: st.label, onclick: function () { storySel = on ? null : { kind: 's', id: st.id }; draw(); } }, [h('span', { class: 'snum', text: String(stepNo(st.id)) }), h('span', { text: clip(st.label, 40) }), !compact && nfile ? h('span', { class: 'schg', text: '· ' + nfile + ' file' + (nfile === 1 ? '' : 's') }) : null]));
+          var role = ROLE_NAMES.indexOf(st.role) >= 0 ? st.role : '', showWhy = !compact && role === 'core' && st.why;
+          return h('button', { class: 'sstep' + (nfile ? '' : ' ext') + (here ? ' here' : '') + (on ? ' sel' : '') + (role ? ' ' + role : '') + (showWhy ? ' haswhy' : ''), type: 'button', style: '--lc:' + c, 'aria-pressed': on ? 'true' : 'false', title: st.label + (showWhy ? ': ' + st.why : ''), onclick: function () { storySel = on ? null : { kind: 's', id: st.id }; draw(); } },
+            [h('span', { class: 'snum', text: String(stepNo(st.id)) }), h('span', { text: clip(st.label, 40) }), !compact && role ? h('span', { class: 'role', text: role }) : null, !compact && nfile ? h('span', { class: 'schg', text: '· ' + nfile + ' file' + (nfile === 1 ? '' : 's') }) : null, showWhy ? h('small', { class: 'why', text: clip(st.why, 150) }) : null]);
+        }
+        // On the map, steps that are not core collapse to one line per role (consecutive steps of one role share a line); a click opens them in place.
+        var items = [];
+        r.steps.forEach(function (st) {
+          var role = !compact && ROLE_NAMES.indexOf(st.role) > 0 ? st.role : '', last = items[items.length - 1];
+          if (role && last && last.bar && last.role === role) last.steps.push(st);
+          else if (role) items.push({ bar: true, role: role, steps: [st], key: ri + ':' + role + ':' + st.id });
+          else items.push({ step: st });
+        });
+        items.forEach(function (it, i) {
+          if (i) row.appendChild(h('span', { class: 'arrow', 'aria-hidden': 'true', text: '→' }));
+          if (!it.bar) { row.appendChild(stepBtn(it.step)); return; }
+          var open = !!roleOpen[it.key];
+          row.appendChild(h('button', { class: 'rolebar' + (open ? ' open' : ''), type: 'button', 'aria-expanded': open ? 'true' : 'false', title: it.steps.map(function (x) { return x.label; }).join(' · '), onclick: function () { roleOpen[it.key] = !open; draw(); } }, [h('span', { text: (open ? '▾ ' : '▸ ') + roleBarText(it.role, it.steps) })]));
+          if (open) it.steps.forEach(function (st, k) { if (k) row.appendChild(h('span', { class: 'arrow', 'aria-hidden': 'true', text: '→' })); row.appendChild(stepBtn(st)); });
         });
         lanes.appendChild(h('div', { class: 'lane' }, [h('div', { class: 'lab', style: 'background:' + c }, [h('b', { text: String(sys.name || r.system).toUpperCase() }), h('span', { text: (sys.sub ? sys.sub + (nf ? ' · ' : '') : '') + (nf ? nf + ' file' + (nf === 1 ? '' : 's') : (sys.sub ? '' : 'no files changed')) })]), row]));
         var hd = ri < runs.length - 1 ? handoffAfter(r.steps[r.steps.length - 1]) : null;
@@ -928,11 +978,43 @@ td a.file{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
     draw();
     return box;
   }
+  // ---- Two short lists under the walkthrough: what is not in this PR, and what the ticket says against what the code does ----
+  var RESULT_TEXT = { 'as-written': 'As written', differently: 'Done differently', 'not-in-pr': 'Not in this PR', 'not-in-ticket': 'In the PR, not in the ticket' }, RESULT_ORDER = ['differently', 'not-in-pr', 'not-in-ticket', 'as-written'];
+  function listsBox() {
+    var box = h('div', { class: 'lists' });
+    function head(key, title, hint, open, redraw) { return h('button', { class: 'lhead', type: 'button', 'aria-expanded': open ? 'true' : 'false', onclick: function () { listOpen[key] = !open; redraw(); } }, [h('b', { text: title }), h('span', { class: 'sub', text: hint })]); }
+    function draw() {
+      box.innerHTML = '';
+      if (NOTIN) {
+        var o = !!listOpen.notin;
+        box.appendChild(h('div', { class: 'notin' + (o ? ' open' : '') }, [head('notin', 'Not in this PR (' + NOTIN.length + ')', o ? 'hide' : 'show', o, draw)].concat(o ? NOTIN.map(function (x) {
+          return h('div', { class: 'litem' }, [inline(h('span'), x.what), x.where ? h('span', { class: 'sub', text: ' → ' + x.where }) : null, x.source ? h('span', { class: 'sub', text: ' (' + (SOURCE_TEXT[x.source] || x.source) + ')' }) : null, x.note ? h('div', { class: 'sub', text: x.note }) : null]);
+        }) : [])));
+      }
+      if (TVC) {
+        var t = TVC, o2 = !!listOpen.tvc, byPr = t.basis === 'pr-description', diff = t.items.filter(function (x) { return x.result !== 'as-written'; }).length;
+        var title = byPr ? 'PR description says / code does' : 'Ticket says / code does';
+        var rows = t.items.slice().sort(function (a, b) { return RESULT_ORDER.indexOf(a.result) - RESULT_ORDER.indexOf(b.result); }).map(function (x) {
+          return h('div', { class: 'tvcrow' }, [h('b', { class: 'res', text: RESULT_TEXT[x.result] || x.result || '' }), h('span', null, [inline(h('span'), ' ' + x.requirement), x.note ? h('div', { class: 'sub', text: x.note }) : null, (x.files || []).length ? h('div', { class: 'sub', text: x.files.map(base).join(', ') }) : null])]);
+        });
+        var kids = [head('tvc', title + ' (' + (diff ? diff + (diff === 1 ? ' differs' : ' differ') : 'all as written') + ')', o2 ? 'hide' : 'show', o2, draw)];
+        if (o2) {
+          if (byPr) kids.push(h('div', { class: 'sub', text: 'No ticket was read for this review, so this compares the PR description with the code.' }));
+          else if (t.ticket) kids.push(h('div', { class: 'sub', text: 'Ticket: ' + t.ticket }));
+          kids = kids.concat(rows);
+          if ((t.unchecked || []).length) kids.push(h('div', { class: 'sub', text: 'Could not be checked:' }), h('ul', null, t.unchecked.map(function (x) { return h('li', { text: x }); })));
+        }
+        box.appendChild(h('div', { class: 'tvc' + (o2 ? ' open' : '') }, kids));
+      }
+    }
+    draw();
+    return box;
+  }
   function fileStory(f) {
     storySel = null;
     var mine = (f.steps || []).map(function (id) { return stepNo(id); }).join(', ');
     return h('div', { style: 'display:flex;flex-direction:column;gap:6px' }, [
-      h('div', { class: 'cap', text: 'Where this code sits' + (mine ? ' · this file is in step ' + mine : ' · this file is not part of the story') }),
+      h('div', { class: 'cap', text: 'Where this code sits' + (mine ? ' · this file is in step ' + mine : ' · this file is not part of the walkthrough') }),
       storyBox(f, true)
     ]);
   }
@@ -1015,8 +1097,9 @@ td a.file{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
     });
     var first = 0;
     for (var i = 0; i < files.length; i++) { if (!S.reviewed[files[i].path]) { first = i; break; } }
-    orientSel = null;
-    if (STORY) { storySel = null; for (var si = 0; si < STORY.steps.length; si++) if ((STORY.steps[si].files || []).length) { storySel = { kind: 's', id: STORY.steps[si].id }; break; } }
+    orientSel = null; roleOpen = {}; listOpen = {};
+    // With roles on the steps the map is orientation, so no step card is open until one is clicked; without roles the first step with files opens as before.
+    if (STORY) { storySel = null; if (!STORY.steps.some(function (st) { return ROLE_NAMES.indexOf(st.role) >= 0; })) for (var si = 0; si < STORY.steps.length; si++) if ((STORY.steps[si].files || []).length) { storySel = { kind: 's', id: STORY.steps[si].id }; break; } }
     app.innerHTML = '';
     app.appendChild(h('div', { class: 'wrap' }, [
       h('div', { class: 'bar' }, [
@@ -1026,9 +1109,10 @@ td a.file{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
       ]),
       pr.summary ? h('div', null, [inline(h('span'), pr.summary)]) : null,
       (pr.point || WORK || EXAMPLE) ? orientBox() : null,
-      STORY ? h('div', { class: 'cap', text: 'Where this code sits: the whole PR as one story' }) : null,
+      STORY ? h('div', { class: 'cap', text: 'Walkthrough: where this code sits, in the order to read it' }) : null,
       STORY ? storyBox(null, false) : null,
-      h('div', { style: 'display:flex;justify-content:space-between;align-items:baseline;gap:12px' }, [h('div', { class: 'cap', text: files.length + ' changed files' + (STORY ? ', in the order the story runs' : '') }), count]),
+      (NOTIN || TVC) ? listsBox() : null,
+      h('div', { style: 'display:flex;justify-content:space-between;align-items:baseline;gap:12px' }, [h('div', { class: 'cap', text: files.length + ' changed files' + (STORY ? ', in walkthrough order' : '') }), count]),
       h('div', { class: 'tablewrap' }, [h('table', null, [
         h('thead', null, [h('tr', null, (STORY ? ['#', 'Step', 'File', 'Status', 'Changes', 'Flags', 'Reviewed'] : ['#', 'File', 'Status', 'Changes', 'Flags', 'Reviewed']).map(function (t) { return h('th', { text: t }); }))]),
         h('tbody', null, rows)
