@@ -1,5 +1,5 @@
 // Test helpers: a throwaway git repo and a throwaway RCC_HOME, and a way to run rcc.mjs against them.
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -60,3 +60,14 @@ export function sessionDir(home) {
   return path.join(root, ids[ids.length - 1]);
 }
 export const readJson = (p) => JSON.parse(fs.readFileSync(p, 'utf8'));
+
+// For tests that host a fake server in this process: spawnSync would block it, so run rcc without blocking.
+export function rccAsync(args, { cwd, home, input, env } = {}) {
+  return new Promise((resolve) => {
+    const c = spawn('node', [RCC, ...args], { cwd, env: { ...process.env, RCC_HOME: home, JIRA_BASE_URL: '', JIRA_EMAIL: '', JIRA_API_TOKEN: '', ...(env || {}) } });
+    let out = '', err = '';
+    c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { err += d; });
+    c.on('close', (code) => resolve({ code, out, err }));
+    c.stdin.end(input || '');
+  });
+}

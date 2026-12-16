@@ -508,6 +508,7 @@ async function build() {
   absorbed.forEach((l) => console.log(l));
   const { data, warn, notes } = merge();
   notes.forEach((l) => console.log(l));
+  saveWorkMap(data.work);
   touchMeta({ analysed: true, files: data.files.length });
   const bf = writeBrief(data);
   console.log('Built ' + P('data.json') + ': ' + data.files.length + ' files, ' + Object.keys(data.entities).length + ' entities.');
@@ -686,6 +687,96 @@ function ticketsCmd(sub, keys) {
   });
   const rel = related(meta);
   if (rel.length) console.log('\nOther review sessions that share a ticket with this one:\n' + rel.map((r) => ' - ' + r.id + ' (' + r.label + ', shares ' + r.shared.join(', ') + ')').join('\n'));
+}
+
+// ---- The bigger picture: the tickets around the one under review, fetched once into the shared tickets folder, and a saved map reused ----
+//   rcc work <KEY> [--refresh]   fetch the ticket, its parents, the siblings under each parent and one hop of linked tickets, then print them and any saved map
+//   rcc work save <KEY>          the same, from a JSON array of tickets on stdin (for trackers read some other way)
+// The map itself (the steps) is written by `build` from annotations.json to <home>/work/<TOP>/map.json, TOP being the topmost parent.
+const workDir = (top) => path.join(HOME_DIR, 'work', String(top).replace(/[^A-Za-z0-9_.-]/g, '_'));
+function writeWorkTicket(t) {
+  const d = ticketDir(t.key); fs.mkdirSync(path.join(d, 'files'), { recursive: true });
+  const file = path.join(d, 'ticket.json'), old = readJSON(file, {}), light = t.light || (!('description' in t) && !('comments' in t));
+  const merged = Object.assign({ type: 'Ticket', status: '', url: '', description: '', parent: null, comments: [], attachments: [] }, old, t, { key: t.key, fetchedAt: Date.now() });
+  if (light) { merged.description = old.description || ''; merged.comments = old.comments || []; merged.attachments = old.attachments || []; }
+  merged.comments = (merged.comments || []).map((c) => ({ author: c.author || 'unknown', at: c.at || new Date().toISOString(), body: String(c.body || '') }));
+  delete merged.light;
+  writeJSON(file, merged);
+}
+async function workFetch(key, baseUrl, email, tok) {
+  const auth = 'Basic ' + Buffer.from(email + ':' + tok).toString('base64'), FIELDS = 'summary,status,issuetype,parent,updated,issuelinks';
+  const get = async (route, what) => {
+    const r = await fetch(baseUrl + route, { headers: { authorization: auth, accept: 'application/json' } });
+    if (!r.ok) die('Jira answered ' + r.status + ' for ' + what + '. Check the key and the three JIRA_ variables.');
+    return r.json();
+  };
+  const toTicket = (j, full) => {
+    const f = j.fields || {};
+    const t = { key: j.key, type: (f.issuetype && f.issuetype.name) || '', summary: f.summary || '', status: (f.status && f.status.name) || '', url: baseUrl + '/browse/' + j.key, parent: (f.parent && f.parent.key) || null, updated: f.updated || '',
+      links: (f.issuelinks || []).map((l) => { const o = l.outwardIssue || l.inwardIssue; return o ? { type: (l.outwardIssue ? l.type && l.type.outward : l.type && l.type.inward) || (l.type && l.type.name) || 'relates to', key: o.key } : null; }).filter(Boolean) };
+    if (full) { t.description = adf(f.description).trim(); t.comments = ((f.comment && f.comment.comments) || []).map((c) => ({ author: (c.author && c.author.displayName) || '', at: c.created, body: adf(c.body).trim() })); } else t.light = true;
+    return t;
+  };
+  const got = new Map();
+  const full = async (k) => { const t = toTicket(await get('/rest/api/3/issue/' + encodeURIComponent(k) + '?fields=' + FIELDS + ',description,comment', k), true); got.set(t.key, t); return t; };
+  const chain = [];
+  for (let k = key; k && chain.length < 6;) { const t = await full(k); chain.unshift(t); k = t.parent; }
+  for (const parent of chain.map((t) => t.parent).filter(Boolean)) {
+    const j = await get('/rest/api/3/search/jql?jql=' + encodeURIComponent('parent = ' + parent) + '&fields=' + FIELDS + '&maxResults=100', 'the tickets under ' + parent);
+    (j.issues || []).forEach((i) => { if (!got.has(i.key)) got.set(i.key, toTicket(i, false)); });
+  }
+  for (const l of chain[chain.length - 1].links) if (!got.has(l.key)) await full(l.key);
+  return [...got.values()]; // nothing is written until every call has succeeded
+}
+function printWork(key, refresh) {
+  const root = path.join(HOME_DIR, 'tickets'), all = new Map();
+  (fs.existsSync(root) ? fs.readdirSync(root) : []).forEach((d) => { const t = readJSON(path.join(root, d, 'ticket.json'), null); if (t && t.key) all.set(t.key, t); });
+  const chain = []; for (let k = key; k && all.has(k) && chain.length < 6;) { chain.unshift(all.get(k)); k = all.get(k).parent; }
+  if (!chain.length) die('no saved ticket ' + key + '.');
+  const top = chain[0].key, inChain = new Set(chain.map((t) => t.key)), parents = new Set(chain.map((t) => t.parent).filter(Boolean));
+  const siblings = [...all.values()].filter((t) => !inChain.has(t.key) && t.parent && parents.has(t.parent)).sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true }));
+  const known = new Set([...inChain, ...siblings.map((t) => t.key)]);
+  const reviewed = chain[chain.length - 1];
+  const linked = (reviewed.links || []).map((l) => all.get(l.key)).filter((t) => t && !known.has(t.key));
+  touchMeta({ tickets: chain.map((t) => t.key) });
+  console.log('Bigger picture around ' + key + ' (top: ' + top + '). Use the top as work.key in annotations.json.');
+  const line = (t, tag) => console.log([t.key, t.type || 'Ticket', t.status || '?', t.parent || '-', (t.links || []).map((l) => l.type + ' ' + l.key).join(', ') || '-', t.summary].join(' | ') + (tag ? ' (' + tag + ')' : ''));
+  chain.forEach((t) => line(t, t.key === key ? 'this ticket' : ''));
+  siblings.forEach((t) => line(t, ''));
+  linked.forEach((t) => line(t, 'from other work'));
+  const file = path.join(workDir(top), 'map.json'), map = readJSON(file, null);
+  if (!map) return console.log('\nNo saved map.');
+  if (refresh) {
+    let n = 0; (map.steps || []).forEach((st) => { const t = st.ticket && all.get(st.ticket); if (t) { st.status = t.status; st.updated = t.updated || st.updated; n++; } });
+    map.refreshedAt = new Date().toISOString(); writeJSON(file, map); console.log('\nRefreshed the status of ' + n + ' saved step(s); labels are untouched.');
+  }
+  console.log('\nSaved map from ' + (map.asOf || new Date(fs.statSync(file).mtimeMs).toISOString().slice(0, 10)) + ', ' + (map.steps || []).length + ' steps' + (refresh ? '' : ' (add --refresh to update statuses)') + ':');
+  (map.steps || []).forEach((st, i) => console.log('  ' + (i + 1) + '. ' + st.label + ' [' + (st.ticket ? st.ticket + ' ' + (st.status || '?') : 'no ticket') + '] (' + (st.source || 'no source') + ')' + (st.outside ? ' from other work' : '') + (st.corrected ? ' corrected by reviewer' : '')));
+}
+async function workCmd(args) {
+  const refresh = args.includes('--refresh'), a = args.filter((x) => x !== '--refresh');
+  if (a[0] === 'save') {
+    const key = a[1] || die('usage: work save <KEY>  (a JSON array of tickets on stdin)');
+    let list; try { list = JSON.parse(fs.readFileSync(0, 'utf8')); } catch { die('work save: stdin is not valid JSON'); }
+    if (!Array.isArray(list) || list.some((t) => !t || !t.key || !t.summary)) die('work save: expected a JSON array of tickets, each with at least "key" and "summary"');
+    list.forEach(writeWorkTicket);
+    return printWork(key, refresh);
+  }
+  const key = a[0] || die('usage: work <KEY> [--refresh]  |  work save <KEY>');
+  const baseUrl = (process.env.JIRA_BASE_URL || '').replace(/\/$/, ''), email = process.env.JIRA_EMAIL, tok = process.env.JIRA_API_TOKEN;
+  if (!baseUrl || !email || !tok) {
+    console.log('NO_JIRA_ENV: JIRA_BASE_URL, JIRA_EMAIL and JIRA_API_TOKEN are not all set in this shell, so this command cannot read Jira itself.\nRead the tickets some other way (an MCP server or a signed-in CLI): the ticket, its parents, the siblings under each parent and the tickets linked to it. Then pipe them in as a JSON array with: work save ' + key + '\nEach ticket needs "key" and "summary"; "type", "status", "parent", "updated" and "links" ([{ "type": "blocks", "key": "ORG-9" }]) are used too.');
+    return;
+  }
+  (await workFetch(key, baseUrl, email, tok)).forEach(writeWorkTicket);
+  printWork(key, refresh);
+}
+function saveWorkMap(work) {
+  if (!work || !work.key) return;
+  const dir = workDir(work.key), file = path.join(dir, 'map.json');
+  fs.mkdirSync(dir, { recursive: true });
+  if (fs.existsSync(file)) fs.copyFileSync(file, path.join(dir, 'map.prev.json'));
+  writeJSON(file, { key: work.key, title: work.title || '', asOf: work.asOf || null, steps: (work.steps || []).map(({ here, ...st }) => st) });
 }
 
 function excerpt(data, a) {
@@ -891,7 +982,7 @@ function configCmd(sub, key, value) {
 }
 
 const [cmd, ...rest] = ARGV;
-if (['build', 'start', 'serve', 'wait', 'reply', 'status', 'stop', 'comments', 'jira', 'tickets', 'history'].includes(cmd)) currentSession();
+if (['build', 'start', 'serve', 'wait', 'reply', 'status', 'stop', 'comments', 'jira', 'tickets', 'history', 'work'].includes(cmd)) currentSession();
 
 if (cmd === 'launch') launchCmd(rest);
 else if (cmd === 'skeleton') skeleton(rest.filter((x) => x !== '--force-base')[0]);
@@ -906,8 +997,9 @@ else if (cmd === 'history') historyCmd();
 else if (cmd === 'comments') await commentsCmd();
 else if (cmd === 'jira') await jiraCmd(rest[0]);
 else if (cmd === 'tickets') ticketsCmd(rest[0], rest.slice(1));
+else if (cmd === 'work') await workCmd(rest);
 else if (cmd === 'resume') await resumeCmd(rest.filter((x) => x !== '--no-open')[0], !rest.includes('--no-open'));
 else if (cmd === 'config') configCmd(rest[0], rest[1], rest.slice(2).join(' '));
 else if (cmd === 'status') { const i = serverInfo(); console.log(i ? 'running at http://127.0.0.1:' + i.port + '/' : 'not running'); }
 else if (cmd === 'stop') { const i = serverInfo(); if (i) await attempt(() => api(i, 'POST', '/api/stop'), null); console.log('stopped'); }
-else die('commands: skeleton [base] | build | start [--no-open] | wait [seconds] | reply <id> | comments | jira <KEY> | tickets [set <keys...> | path <KEY> | save <KEY>] | sessions | resume [id] | config get|set <key> <value> | status | stop   (add --session <id> to target one session)');
+else die('commands: skeleton [base] | build | start [--no-open] | wait [seconds] | reply <id> | comments | jira <KEY> | work <KEY> [--refresh] | work save <KEY> | tickets [set <keys...> | path <KEY> | save <KEY>] | sessions | resume [id] | config get|set <key> <value> | status | stop   (add --session <id> to target one session)');
